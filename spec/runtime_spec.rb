@@ -4,6 +4,10 @@ require "graphql"
 require "tmpdir"
 
 module ReflectorKindsFixture
+  class Record
+    def name = "record"
+  end
+
   class Choice < GraphQL::Schema::Enum
     value "YES"
   end
@@ -13,7 +17,10 @@ module ReflectorKindsFixture
   end
 
   class Item < GraphQL::Schema::Object
+    def self.object_class = Record
+
     field :name, String
+    field :missing, String, method: :absent
   end
 
   class Result < GraphQL::Schema::Union
@@ -60,6 +67,17 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(user.fetch("arguments").first).to include(
       "graphql_name" => "userId", "keyword" => "user", "non_null" => true
     )
+
+    mutation = runtime.fetch("types").find { |type| type["ruby_class"] == "Types::MutationType" }
+    rename = mutation.fetch("fields").find { |field| field["graphql_name"] == "renameUser" }
+    actor = rename.fetch("arguments").find { |argument| argument["graphql_name"] == "actorId" }
+    expect(actor["as"]).to eq("actor")
+
+    payload = runtime.fetch("types").find { |type| type["name"] == "RenameUserPayload" }
+    expect(payload).to include("ruby_class" => nil)
+    expect(payload.fetch("fields").map { |field| [field["owner"], field["graphql_name"]] }).to include(
+      ["Mutations::RenameUser", "user"]
+    )
   end
 
   it "reflects every supported non-scalar type kind" do
@@ -72,15 +90,24 @@ RSpec.describe GraphQL::Doctor::Runtime do
       "ReflectorKindsFixture::Filter" => "INPUT_OBJECT",
       "ReflectorKindsFixture::Result" => "UNION"
     )
+
+    item = types.find { |type| type["ruby_class"] == "ReflectorKindsFixture::Item" }
+    fields = item.fetch("fields").to_h { |field| [field["graphql_name"], field] }
+    expect(fields.fetch("name")).to include(
+      "underlying_object_class" => "ReflectorKindsFixture::Record", "underlying_method_defined" => true
+    )
+    expect(fields.fetch("missing")["underlying_method_defined"]).to be(false)
   end
 
   it "only suppresses configured abstract resolvers when a subclass exists" do
     base = stub_const("Resolvers::AuditBase", Class.new(GraphQL::Schema::Resolver))
     stub_const("Resolvers::AuditChild", Class.new(base))
+    stub_const("Resolvers::AuditDynamic", Class.new(GraphQL::Schema::Resolver))
     stub_const("AuditOutside", Class.new(GraphQL::Schema::Resolver))
     types = %w[Resolvers::AuditBase Resolvers::AuditChild AuditOutside].map do |name|
       GraphQL::Doctor::IR::TypeDefinition.new(owner: name)
     end
+    types << GraphQL::Doctor::IR::TypeDefinition.new(owner: "Resolvers::AuditDynamic", confidence: :dynamic)
     source = GraphQL::Doctor::Source::Index.new(types: types)
 
     runtime = GraphQL::Doctor::Runtime::Reflector.new(
@@ -146,6 +173,14 @@ RSpec.describe GraphQL::Doctor::Runtime do
 
     expect(correlation.mapped_field_ratio).to eq(1.0)
     expect(correlation.runtime_only).to be_empty
+    expect(correlation.source_only.map { |field| field.source.graphql_name }).to eq(["conditional"])
+
+    values = config.values.merge(
+      "checks" => config.values["checks"].merge("GQLD102" => {"enabled" => true})
+    )
+    enabled = GraphQL::Doctor::Config.new(values)
+    diagnostics = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, enabled).call
+    expect(diagnostics.map(&:code)).not_to include("GQLD102")
   end
 
   it "reports schema constant failures as GQLD101" do
@@ -155,6 +190,14 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect do
       GraphQL::Doctor::Runtime::SchemaLoader.load(bad_config, root: fixture_root)
     end.to raise_error(GraphQL::Doctor::Error, /GQLD101.*MissingSchema/)
+  end
+
+  it "rejects constants that are not GraphQL schemas" do
+    bad_config = GraphQL::Doctor::Config.new("schema" => "String", "require" => nil)
+
+    expect do
+      GraphQL::Doctor::Runtime::SchemaLoader.load(bad_config)
+    end.to raise_error(GraphQL::Doctor::Error, /GQLD101.*not a GraphQL::Schema subclass/)
   end
 
   it "reports syntax errors while booting as GQLD101" do

@@ -34,6 +34,8 @@ module GraphQL
           return [] unless @config.check_enabled?("GQLD102")
 
           @correlation.source_only.filter_map do |field|
+            next if field.source.confidence == :dynamic
+
             diagnostic("GQLD102", "Source field is absent from the runtime schema", field.source.definition_location)
           end
         end

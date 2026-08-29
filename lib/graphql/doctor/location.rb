@@ -30,6 +30,11 @@ module GraphQL
       def to_h
         members.to_h { |name| [name, public_send(name)] }
       end
+
+      def start_code_units_column(encoding = Encoding::UTF_16LE)
+        prefix = File.binread(path, start_offset).split("\n", -1).last
+        prefix.force_encoding(Encoding::UTF_8).encode(encoding).bytesize / "a".encode(encoding).bytesize
+      end
     end
   end
 end

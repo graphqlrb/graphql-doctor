@@ -46,20 +46,74 @@ RSpec.describe GraphQL::Doctor::Source do
     expect(field).to be_frozen
   end
 
+  it "resolves qualified class names without duplicating their lexical owner" do
+    index = parse(<<~RUBY)
+      module Outer
+        module Types
+          class Types::Query
+            field :query, String
+          end
+          class Outer::Types::Mutation
+            field :mutation, String
+          end
+        end
+      end
+    RUBY
+
+    expect(index.types.map(&:owner)).to eq(
+      %w[Outer Outer::Types Outer::Types::Query Outer::Types::Mutation]
+    )
+    expect(index.fields.map(&:owner)).to eq(%w[Outer::Types::Query Outer::Types::Mutation])
+  end
+
+  it "ignores field-looking calls inside methods and on unrelated receivers" do
+    index = parse(<<~RUBY)
+      class Query
+        self.field :real, String
+        builder.field :not_graphql
+        builder.argument :not_graphql
+        builder.implements SomeInterface
+
+        def render(form)
+          form.field :email
+          argument :also_not_graphql
+        end
+      end
+      field :top_level
+    RUBY
+
+    expect(index.fields.map(&:ruby_name)).to eq([:real])
+    expect(index.arguments).to be_empty
+    expect(index.interfaces).to be_empty
+    expect(index.method_definitions.map(&:name)).to eq([:render])
+  end
+
   it "marks conditional and loop definitions as dynamic" do
     index = parse(<<~RUBY)
       class Types::QueryType
         field :normal, String
         field :conditional, String if enabled?
         FIELDS.each { |name| field name, String }
+        while enabled?
+          field :while_field, String
+        end
+        until enabled?
+          field :until_field, String
+        end
+        for name in FIELDS
+          field name, String
+        end
+        implements Node if enabled?
         include SharedFields
       end
     RUBY
 
     expect(index.fields.map { |field| [field.ruby_name, field.confidence] }).to include(
-      %i[normal certain], %i[conditional dynamic]
+      %i[normal certain], %i[conditional dynamic], %i[while_field dynamic], %i[until_field dynamic]
     )
-    expect(index.dynamics.map(&:reason)).to include(:conditional, :loop, :metaprogramming)
+    expect(index.dynamics.map { |definition| [definition.kind, definition.reason] }).to include(
+      %i[implements conditional], %i[field loop], %i[include metaprogramming]
+    )
   end
 
   it "treats arbitrary blocks and custom field macros as dynamic" do
@@ -86,10 +140,16 @@ RSpec.describe GraphQL::Doctor::Source do
 
   it "round-trips source indexes through the JSON cache" do
     Dir.mktmpdir do |directory|
-      File.write(File.join(directory, "schema.rb"), "class Query\n field :hello, String\nend\n")
+      File.write(
+        File.join(directory, "schema.rb"),
+        "class Query\n field :hello, String, hash_key: :name, extras: [:lookahead]\nend\n"
+      )
       config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
       loader = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true)
-      expect(loader.load.to_h).to eq(loader.load.to_h)
+      cold = loader.load
+      warm = loader.load
+      expect(warm.to_h).to eq(cold.to_h)
+      expect(warm.fields.first.options).to include(hash_key: :name, extras: [:lookahead])
       expect(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).length).to eq(1)
     end
   end
@@ -131,30 +191,44 @@ RSpec.describe GraphQL::Doctor::Source do
     expect(forwarded.to_h).to include(dynamic: true, forbids_keywords: false, accepts_keyword_rest: false)
   end
 
+  it "records every positional parameter form needed for arity checks" do
+    index = parse("class Query\n def all(a, b = 1, *rest, c, key:, other: nil, **keywords, &block); end\nend\n")
+    method = index.method_definitions.first
+
+    expect(method.to_h).to include(
+      positionals: %i[a b c], required_positionals: 2, optional_positionals: 1,
+      accepts_positional_rest: true, required_keywords: [:key], optional_keywords: [:other],
+      accepts_keyword_rest: true
+    )
+  end
+
   it "parses independent files in parallel" do
     Dir.mktmpdir do |directory|
       File.write(File.join(directory, "one.rb"), "class One\n field :one, String\nend\n")
       File.write(File.join(directory, "two.rb"), "class Two\n field :two, String\nend\n")
       config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
-      index = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load([], jobs: 2)
+      loader = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false)
+      index = loader.load([], jobs: 2)
 
       expect(index.types.map(&:owner)).to contain_exactly("One", "Two")
+      expect(index.to_h).to eq(loader.load([], jobs: 1).to_h)
     end
   end
 
-  it "indexes a representative batch within the performance budget" do
+  it "indexes 3,000 files and 20,000 fields within the performance budget" do
     Dir.mktmpdir do |directory|
-      100.times do |index|
+      fields = (1..7).map { |index| " field :value#{index}, String" }.join("\n")
+      3000.times do |index|
         File.write(
           File.join(directory, "type_#{index}.rb"),
-          "class Type#{index}\n field :value, String\nend\n"
+          "class Type#{index}\n#{fields}\nend\n"
         )
       end
       config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       index = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load([], jobs: 4)
 
-      expect(index.fields.length).to eq(100)
+      expect(index.fields.length).to eq(21_000)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 10
     end
   end
@@ -164,7 +238,11 @@ RSpec.describe GraphQL::Doctor::Source do
       expect(described_class.graphql_name(:post_author_id)).to eq("postAuthorId")
       expect(described_class.keyword(:post_id, loads: "Types::Post")).to eq(:post)
       expect(described_class.keyword(:post_ids, loads: "Types::Post")).to eq(:posts)
+      expect(described_class.keyword(:status_ids, loads: "Types::Status")).to eq(:status)
       expect(described_class.keyword(:post_id, loads: "Types::Post", as: :article)).to eq(:article)
+      expect(described_class.graphql_name(:_private_field)).to eq("_privateField")
+      expect(described_class.graphql_name(:__internal_value)).to eq("__internalValue")
+      expect(described_class.graphql_name(:_)).to eq("_")
     end
   end
 end

@@ -11,6 +11,12 @@ require_relative "reporters/github"
 module GraphQL
   module Doctor
     class CLI
+      REPORTERS = {
+        "text" => Reporters::Text,
+        "json" => Reporters::Json,
+        "sarif" => Reporters::Sarif,
+        "github" => Reporters::Github
+      }.freeze
       HELP = <<~TEXT
         Usage: graphql-doctor COMMAND [options] [paths]
 
@@ -40,17 +46,24 @@ module GraphQL
 
         command = @argv.first&.start_with?("-") ? "check" : (@argv.shift || "check")
         case command
-        when "version", "--version", "-v" then @out.puts(VERSION)
-        when "help", "--help", "-h" then @out.puts(HELP)
+        when "version", "--version", "-v"
+          @out.puts(VERSION)
+          0
+        when "help", "--help", "-h"
+          @out.puts(HELP)
+          0
         when "check" then check
-        when "dump-schema" then dump_schema
-        when "coverage" then coverage
+        when "dump-schema"
+          dump_schema
+          0
+        when "coverage"
+          coverage
+          0
         when "explain" then explain
         else
           @err.puts("Command #{command.inspect} is not implemented yet")
-          return 2
+          2
         end
-        0
       rescue Error, OptionParser::ParseError, SystemCallError => e
         @err.puts(e.message)
         2
@@ -62,7 +75,8 @@ module GraphQL
         values = options
         return 0 unless values
 
-        config = Config.load(values[:config])
+        config = Config.load(values[:config], required: values[:config_given])
+        config = config.with_only(values[:only]) if values[:only]
         result = Runner.new(
           config: config,
           cache: values[:cache],
@@ -70,11 +84,8 @@ module GraphQL
           boot: values[:boot],
           schema_dump: values[:schema_dump]
         ).check(@argv)
-        diagnostics = result.diagnostics
-        diagnostics = diagnostics.select { |diagnostic| values[:only].include?(diagnostic.code) } if values[:only]
-        diagnostics.sort_by! do |diagnostic|
-          [diagnostic.location.path, diagnostic.location.start_line, diagnostic.location.start_column, diagnostic.code]
-        end
+        diagnostics = select_diagnostics(result.diagnostics, values[:only])
+        sort_diagnostics(diagnostics)
         reporter(values[:format], output_io(values[:out]), values[:color]).report(diagnostics)
         @err.puts("Runtime checks skipped: --no-boot") unless values[:boot] || values[:schema_dump]
         return 2 if result.runtime_error
@@ -88,39 +99,65 @@ module GraphQL
 
       def options
         values = {
-          config: ".graphql-doctor.yml", out: nil, schema_dump: nil, boot: true,
+          config: ".graphql-doctor.yml", config_given: false, out: nil, schema_dump: nil, boot: true,
           cache: true, jobs: Etc.nprocessors, format: "text", only: nil,
           fail_level: "error", color: true
         }
-        parser = OptionParser.new do |opts|
-          opts.banner = HELP.lines.first.chomp
-          opts.on("--config PATH") { |value| values[:config] = value }
-          opts.on("--out PATH") { |value| values[:out] = value }
-          opts.on("--schema-dump PATH") { |value| values[:schema_dump] = value }
-          opts.on("--no-boot") { values[:boot] = false }
-          opts.on("--[no-]cache") { |value| values[:cache] = value }
-          opts.on("--jobs N", Integer) { |value| values[:jobs] = value }
-          opts.on("--format FORMAT") { |value| values[:format] = value }
-          opts.on("--only CODES") { |value| values[:only] = value.split(",") }
-          opts.on("--fail-level LEVEL") { |value| values[:fail_level] = value }
-          opts.on("--[no-]color") { |value| values[:color] = value }
-          opts.on("--help") do
-            @out.puts(opts)
-            throw :help
-          end
-        end
+        parser = OptionParser.new
+        configure_options(parser, values)
         catch(:help) { parser.parse!(@argv) } || (return nil)
+        validate_options(values)
+        values
+      end
+
+      def configure_options(parser, values)
+        parser.banner = HELP.lines.first.chomp
+        parser.on("--config PATH") do |value|
+          values[:config] = value
+          values[:config_given] = true
+        end
+        parser.on("--out PATH") { |value| values[:out] = value }
+        parser.on("--schema-dump PATH") { |value| values[:schema_dump] = value }
+        parser.on("--no-boot") { values[:boot] = false }
+        parser.on("--[no-]cache") { |value| values[:cache] = value }
+        parser.on("--jobs N", Integer) { |value| values[:jobs] = value }
+        parser.on("--format FORMAT") { |value| values[:format] = value }
+        parser.on("--only CODES") { |value| values[:only] = value.split(",") }
+        parser.on("--fail-level LEVEL") { |value| values[:fail_level] = value }
+        parser.on("--[no-]color") { |value| values[:color] = value }
+        parser.on("--help") do
+          @out.puts(parser)
+          throw :help
+        end
+      end
+
+      def validate_options(values)
+        raise Error, "Unknown output format: #{values[:format]}" unless REPORTERS.key?(values[:format])
+        raise Error, "Invalid fail level: #{values[:fail_level]}" unless SEVERITY_RANK.key?(values[:fail_level])
+        raise Error, "Jobs must be greater than zero" unless values[:jobs].positive?
+
         unknown = Array(values[:only]) - Config::CHECK_CODES
         raise Error, "Unknown diagnostic code(s): #{unknown.join(', ')}" unless unknown.empty?
+      end
 
-        values
+      def select_diagnostics(diagnostics, only)
+        return diagnostics unless only
+
+        selected = only + Config::FIXED_ERROR_CODES
+        diagnostics.select { |diagnostic| selected.include?(diagnostic.code) }
+      end
+
+      def sort_diagnostics(diagnostics)
+        diagnostics.sort_by! do |diagnostic|
+          [diagnostic.location.path, diagnostic.location.start_line, diagnostic.location.start_column, diagnostic.code]
+        end
       end
 
       def dump_schema
         values = options
         return 0 unless values
 
-        config = Config.load(values[:config])
+        config = Config.load(values[:config], required: values[:config_given])
         source = Source::Loader.new(config: config, cache: values[:cache]).load([], jobs: values[:jobs])
         schema = Runtime::SchemaLoader.load(config)
         runtime = Runtime::Reflector.new(
@@ -144,7 +181,7 @@ module GraphQL
         values = options
         return 0 unless values
 
-        config = Config.load(values[:config])
+        config = Config.load(values[:config], required: values[:config_given])
         source = Source::Loader.new(config: config, cache: values[:cache]).load(@argv, jobs: values[:jobs])
         runtime = runtime_ir(values, config, source)
         correlation = Correlation::Correlator.new(source, runtime)
@@ -182,13 +219,7 @@ module GraphQL
       end
 
       def reporter(format, io, color)
-        type = {
-          "text" => Reporters::Text,
-          "json" => Reporters::Json,
-          "sarif" => Reporters::Sarif,
-          "github" => Reporters::Github
-        }.fetch(format) { raise Error, "Unknown output format: #{format}" }
-        type.new(io: io, color: color)
+        REPORTERS.fetch(format).new(io: io, color: color)
       end
     end
   end

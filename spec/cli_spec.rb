@@ -97,6 +97,62 @@ RSpec.describe GraphQL::Doctor::CLI do
     expect(error.string).to include("Unknown diagnostic code")
   end
 
+  it "uses --only to enable default-off checks" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "dynamic.rb")
+      File.write(path, "class Query\n field :conditional, String if enabled?\nend\n")
+      out = StringIO.new
+      status = described_class.start(
+        ["check", "--no-boot", "--only", "GQLD103", "--format", "json", path],
+        out: out, err: StringIO.new
+      )
+
+      expect(status).to eq(0)
+      expect(JSON.parse(out.string).map { |item| item["code"] }).to eq(["GQLD103"])
+
+      status = described_class.start(
+        ["check", "--no-boot", "--only", "GQLD103", "--fail-level", "info", path],
+        out: StringIO.new, err: StringIO.new
+      )
+      expect(status).to eq(1)
+    end
+  end
+
+  it "does not hide execution errors behind --only" do
+    Dir.mktmpdir do |directory|
+      config = File.join(directory, "graphql-doctor.yml")
+      File.write(config, "schema: MissingSchema\nrequire:\ninclude: []\n")
+      out = StringIO.new
+      status = described_class.start(
+        ["check", "--config", config, "--only", "GQLD301"], out: out, err: StringIO.new
+      )
+
+      expect(status).to eq(2)
+      expect(out.string.scan("GQLD101").length).to eq(1)
+    end
+  end
+
+  it "rejects missing explicit configuration and invalid options before boot" do
+    error = StringIO.new
+    status = described_class.start(
+      ["check", "--config", "/missing/graphql-doctor.yml"], out: StringIO.new, err: error
+    )
+    expect(status).to eq(2)
+    expect(error.string).to include("Configuration file does not exist")
+
+    error = StringIO.new
+    status = described_class.start(
+      ["check", "--format", "xml", "--config", "/missing/graphql-doctor.yml"],
+      out: StringIO.new, err: error
+    )
+    expect(status).to eq(2)
+    expect(error.string).to include("Unknown output format: xml")
+
+    error = StringIO.new
+    expect(described_class.start(["check", "--jobs", "0"], out: StringIO.new, err: error)).to eq(2)
+    expect(error.string).to include("Jobs must be greater than zero")
+  end
+
   it "returns exit code 2 when an output path cannot be opened" do
     error = StringIO.new
     status = described_class.start(

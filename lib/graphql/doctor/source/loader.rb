@@ -34,9 +34,14 @@ module GraphQL
         def parse_files(files, jobs)
           workers = jobs.clamp(1, files.length)
           return files.map { |path| parse(path) } if workers == 1
-          return parse_with_forks(files, workers) if Process.respond_to?(:fork) && RUBY_ENGINE == "ruby"
 
-          parse_with_threads(files, workers)
+          pairs = if Process.respond_to?(:fork) && RUBY_ENGINE == "ruby"
+                    parse_with_forks(files, workers)
+                  else
+                    parse_with_threads(files, workers)
+                  end
+          indexes = pairs.to_h
+          files.map { |path| indexes.fetch(path) }
         end
 
         def parse_with_threads(files, workers)
@@ -45,7 +50,10 @@ module GraphQL
           Array.new(workers) do
             Thread.new do
               results = []
-              results << parse(queue.pop(true)) until queue.empty?
+              until queue.empty?
+                path = queue.pop(true)
+                results << [path, parse(path)]
+              end
               results
             rescue ThreadError
               results
@@ -63,7 +71,9 @@ module GraphQL
             Process.wait(pid)
             raise Error, response["message"] if response["status"] == "error"
 
-            response.fetch("indexes").map { |index| Index.from_h(index) }
+            response.fetch("indexes").map do |entry|
+              [entry.fetch("path"), Index.from_h(entry.fetch("index"))]
+            end
           end
         end
 
@@ -72,7 +82,8 @@ module GraphQL
           pid = Process.fork do
             reader.close
             begin
-              writer.write(JSON.generate("status" => "ok", "indexes" => files.map { |path| parse(path).to_h }))
+              indexes = files.map { |path| {"path" => path, "index" => parse(path).to_h} }
+              writer.write(JSON.generate("status" => "ok", "indexes" => indexes))
             rescue StandardError => e
               writer.write(JSON.generate("status" => "error", "message" => e.message))
             ensure

@@ -43,14 +43,24 @@ module GraphQL
           with_dynamic(:conditional) { super }
         end
 
+        def visit_while_node(node)
+          with_dynamic(:loop) { super }
+        end
+
+        def visit_until_node(node)
+          with_dynamic(:loop) { super }
+        end
+
+        def visit_for_node(node)
+          with_dynamic(:loop) { super }
+        end
+
         def visit_call_node(node)
           return visit_visibility(node) if %i[private protected public].include?(node.name)
           return with_dynamic(:loop) { super } if LOOP_METHODS.include?(node.name) && node.block
+          return visit_schema_dsl(node) if %i[field argument implements].include?(node.name)
 
           case node.name
-          when :field then visit_field(node)
-          when :argument then visit_argument(node)
-          when :implements then visit_implements(node)
           when :include, :extend then record_dynamic(node, node.name)
           else
             record_dynamic(node, :field) if node.name.to_s.end_with?("_field")
@@ -88,14 +98,26 @@ module GraphQL
             accepts_keyword_rest: rest.is_a?(Prism::KeywordRestParameterNode),
             forbids_keywords: rest.is_a?(Prism::NoKeywordsParameterNode),
             positionals: positional_parameters(parameters),
+            required_positionals: positional_count(parameters, :requireds) + positional_count(parameters, :posts),
+            optional_positionals: positional_count(parameters, :optionals),
+            accepts_positional_rest: parameters&.rest.is_a?(Prism::RestParameterNode),
             location: location(node.name_loc),
             parameter_locations: parameter_locations,
-            dynamic: rest.is_a?(Prism::ForwardingParameterNode)
+            dynamic: !!@dynamic_reason || rest.is_a?(Prism::ForwardingParameterNode)
           )
-          super
         end
 
         private
+
+        def visit_schema_dsl(node)
+          return visit_children(node) unless dsl_call?(node)
+
+          case node.name
+          when :field then visit_field(node)
+          when :argument then visit_argument(node)
+          when :implements then visit_implements(node)
+          end
+        end
 
         def visit_namespace(node, kind)
           path = constant_path(node.constant_path)
@@ -103,7 +125,7 @@ module GraphQL
           @visibilities << :public
           @index.types << IR::TypeDefinition.new(
             owner: owner,
-            superclass: node.respond_to?(:superclass) && node.superclass&.slice,
+            superclass: node.respond_to?(:superclass) ? node.superclass&.slice : nil,
             kind: kind,
             location: location(node.constant_path.location),
             confidence: @dynamic_reason ? :dynamic : :certain
@@ -176,6 +198,7 @@ module GraphQL
               owner: owner, interface: argument.slice, location: location(argument.location)
             )
           end
+          record_dynamic(node, :implements) if @dynamic_reason
           visit_children(node)
         end
 
@@ -228,6 +251,14 @@ module GraphQL
           node.unescaped if node.is_a?(Prism::SymbolNode) || node.is_a?(Prism::StringNode)
         end
 
+        def field_receiver?(receiver)
+          receiver.nil? || receiver.is_a?(Prism::SelfNode)
+        end
+
+        def dsl_call?(node)
+          owner && field_receiver?(node.receiver)
+        end
+
         def positional_parameters(parameters)
           return [] unless parameters
 
@@ -236,9 +267,19 @@ module GraphQL
           end
         end
 
+        def positional_count(parameters, name)
+          parameters ? parameters.public_send(name).length : 0
+        end
+
         def constant_path(node)
           path = node.slice.delete_prefix("::")
           return path if @owners.empty? || node.slice.start_with?("::")
+          return path if path == owner || path.start_with?("#{owner}::")
+
+          owner_parts = owner.split("::")
+          if path.split("::").first == owner_parts.last
+            return (owner_parts[0...-1] + [path]).reject(&:empty?).join("::")
+          end
 
           "#{owner}::#{path}"
         end

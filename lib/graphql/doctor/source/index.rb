@@ -8,6 +8,7 @@ module GraphQL
       INDEX_COLLECTIONS = %i[
         types fields arguments method_definitions interfaces dynamics comments diagnostics
       ].freeze
+      SYMBOL_TAG = "__graphql_doctor_symbol__"
 
       Index = Struct.new(
         *INDEX_COLLECTIONS,
@@ -101,7 +102,18 @@ module GraphQL
           end
 
           def symbolize(value)
-            value.transform_keys(&:to_sym)
+            deserialize(value).transform_keys(&:to_sym)
+          end
+
+          def deserialize(value)
+            case value
+            when Array then value.map { |item| deserialize(item) }
+            when Hash
+              return value.fetch(SYMBOL_TAG).to_sym if value.keys == [SYMBOL_TAG]
+
+              value.transform_values { |item| deserialize(item) }
+            else value
+            end
           end
         end
 
@@ -109,13 +121,17 @@ module GraphQL
 
         def serialize(value)
           hash = value.to_h
-          hash.transform_values do |item|
-            case item
-            when Location then item.to_h
-            when Array then item.map { |nested| nested.respond_to?(:to_h) ? serialize(nested) : nested }
-            when Hash then item.transform_values { |nested| nested.is_a?(Location) ? nested.to_h : nested }
-            else item
-            end
+          hash.transform_values { |item| serialize_value(item) }
+        end
+
+        def serialize_value(value)
+          case value
+          when Location then value.to_h
+          when Symbol then {SYMBOL_TAG => value.to_s}
+          when Struct then serialize(value)
+          when Array then value.map { |item| serialize_value(item) }
+          when Hash then value.transform_values { |item| serialize_value(item) }
+          else value
           end
         end
 

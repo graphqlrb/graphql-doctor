@@ -14,6 +14,7 @@ module GraphQL
           owner, name, method = method_target(field)
           return visibility_diagnostic(field, method) if method
           return [] if field.runtime["resolver_source_location"]
+          return [] if field.runtime["underlying_method_defined"]
           return [] if experimental_method?(owner)
           return [] if @config["allow_underlying_object"].include?(field.source.owner)
 
@@ -41,6 +42,10 @@ module GraphQL
           elsif field.runtime["resolver_class"]
             code = "GQLD202"
             message = "Resolver method `#{owner}##{name}` does not exist"
+          elsif options[:method] && field.runtime["underlying_object_class"]
+            code = "GQLD203"
+            target = field.runtime["underlying_object_class"]
+            message = "Explicit field method `#{target}##{field.runtime['method_sym']}` does not exist"
           else
             code = "GQLD201"
             message = "Resolver method `#{owner}##{name}` was not found; the underlying object may provide it"

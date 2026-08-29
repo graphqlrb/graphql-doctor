@@ -76,8 +76,13 @@ module GraphQL
             name = argument["prepare"]
             next unless name
 
-            method = find_method(owner, name)
-            next if method && method.visibility == :public && (1..2).cover?(method.positionals.length)
+            instance_method = find_method(owner, name)
+            method, positional_count = if instance_method&.visibility == :public
+                                         [instance_method, 1]
+                                       else
+                                         [find_singleton_method(owner, name), 2]
+                                       end
+            next if valid_prepare_method?(method, positional_count)
 
             source = source_argument(field, argument)
             diagnostic(
@@ -95,10 +100,11 @@ module GraphQL
             next unless method && !method.dynamic
 
             accepted = method.required_keywords + method.optional_keywords
-            missing = expected[:always] + expected[:maybe] - accepted
+            expected_keywords = expected[:always] + expected[:maybe] + expected[:extras]
+            missing = method.accepts_keyword_rest ? [] : expected_keywords - accepted
             invalid_optional = expected[:maybe] & method.required_keywords
-            next if method.accepts_keyword_rest && invalid_optional.empty?
-            next if missing.empty? && invalid_optional.empty?
+            unexpected = method.required_keywords - expected_keywords
+            next if missing.empty? && invalid_optional.empty? && unexpected.empty?
 
             diagnostic(
               "GQLD307",
@@ -107,6 +113,16 @@ module GraphQL
               fingerprint: fingerprint(field, "GQLD307", name)
             )
           end
+        end
+
+        def accepts_positionals?(method, count)
+          required = method.required_positionals || method.positionals.length
+          optional = method.optional_positionals || 0
+          required <= count && (method.accepts_positional_rest || count <= required + optional)
+        end
+
+        def valid_prepare_method?(method, positional_count)
+          method && method.visibility == :public && accepts_positionals?(method, positional_count)
         end
 
         def experimental_diagnostics(field, owner)

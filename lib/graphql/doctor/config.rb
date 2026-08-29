@@ -26,6 +26,7 @@ module GraphQL
         GQLD301 GQLD302 GQLD303 GQLD305 GQLD306 GQLD307 GQLD401
       ].freeze
       FIXED_ERROR_CODES = %w[GQLD101 GQLD104].freeze
+      CONFIGURABLE_CHECK_CODES = (CHECK_CODES - FIXED_ERROR_CODES).freeze
 
       attr_reader :values
 
@@ -39,12 +40,17 @@ module GraphQL
         normalized["checks"] = normalize_checks(normalized.fetch("checks", {}))
         normalized["experimental"] = normalize_experimental(normalized.fetch("experimental", {}))
         validate_values(normalized)
-        @values = DEFAULTS.merge(normalized)
-        @values["checks"] = DEFAULTS["checks"].merge(normalized.fetch("checks", {}))
+        merged = DEFAULTS.merge(normalized)
+        merged["checks"] = DEFAULTS["checks"].merge(normalized.fetch("checks", {}))
+        @values = immutable(merged)
       end
 
-      def self.load(path = ".graphql-doctor.yml")
-        return new unless File.file?(path)
+      def self.load(path = ".graphql-doctor.yml", required: false)
+        unless File.file?(path)
+          raise Error, "Configuration file does not exist: #{path}" if required
+
+          return new
+        end
 
         content = YAML.safe_load_file(path, permitted_classes: [Symbol], aliases: false) || {}
         raise Error, "Configuration must be a mapping" unless content.is_a?(Hash)
@@ -64,6 +70,14 @@ module GraphQL
 
       def severity_for(code, default)
         values["checks"].fetch(code, {}).fetch("severity", default).to_s
+      end
+
+      def with_only(codes)
+        checks = CONFIGURABLE_CHECK_CODES.to_h do |code|
+          settings = values["checks"].fetch(code, {}).merge("enabled" => codes.include?(code))
+          [code, settings]
+        end
+        self.class.new(values.merge("checks" => checks))
       end
 
       private
@@ -105,28 +119,49 @@ module GraphQL
         raise Error, "Unknown experimental setting(s): #{unknown.join(', ')}" unless unknown.empty?
 
         value = normalized["new_execution_api"]
-        return normalized if value.nil? || [true, false].include?(value)
+        return normalized unless normalized.key?("new_execution_api")
+        return normalized if [true, false].include?(value)
 
         raise Error, "Invalid experimental setting `new_execution_api`: #{value.inspect}"
       end
 
       def validate_values(values)
+        validate_string_values(values)
+        validate_array_values(values)
+        return unless values.key?("require_suppression_reason")
+        return if [true, false].include?(values["require_suppression_reason"])
+
+        raise Error, "Configuration key `require_suppression_reason` must be boolean"
+      end
+
+      def validate_string_values(values)
         %w[schema require].each do |key|
           next unless values.key?(key)
           next if values[key].nil? || values[key].is_a?(String)
 
           raise Error, "Configuration key `#{key}` must be a string"
         end
+        return unless values["schema"].is_a?(String) && values["schema"].strip.empty?
+
+        raise Error, "Configuration key `schema` must not be empty"
+      end
+
+      def validate_array_values(values)
         %w[include exclude allow_underlying_object abstract_classes].each do |key|
           next unless values.key?(key)
           next if values[key].is_a?(Array) && values[key].all?(String)
 
           raise Error, "Configuration key `#{key}` must be an array of strings"
         end
-        return unless values.key?("require_suppression_reason")
-        return if [true, false].include?(values["require_suppression_reason"])
+      end
 
-        raise Error, "Configuration key `require_suppression_reason` must be boolean"
+      def immutable(value)
+        case value
+        when Hash then value.transform_values { |item| immutable(item) }.freeze
+        when Array then value.map { |item| immutable(item) }.freeze
+        when String then value.dup.freeze
+        else value.freeze
+        end
       end
     end
   end

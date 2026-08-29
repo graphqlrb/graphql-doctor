@@ -31,6 +31,19 @@ RSpec.describe GraphQL::Doctor do
     expect(copy.to_h).to eq(diagnostic.to_h)
   end
 
+  it "converts byte columns to UTF-16 code-unit columns" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "unicode.rb")
+      File.write(path, "😀 field\n")
+      location = described_class::Location.new(
+        path: path, start_line: 1, end_line: 1, start_column: 5, end_column: 10,
+        start_offset: 5, end_offset: 10
+      )
+
+      expect(location.start_code_units_column).to eq(3)
+    end
+  end
+
   it "rejects unknown configuration keys" do
     expect { described_class::Config.new("typo" => true) }.to raise_error(described_class::Error, /typo/)
   end
@@ -55,6 +68,23 @@ RSpec.describe GraphQL::Doctor do
     expect do
       described_class::Config.new("experimental" => {"new_execution_api" => "yes"})
     end.to raise_error(described_class::Error, /Invalid experimental setting/)
+    expect do
+      described_class::Config.new("experimental" => {"new_execution_api" => nil})
+    end.to raise_error(described_class::Error, /Invalid experimental setting/)
+    expect do
+      described_class::Config.new("schema" => "  ")
+    end.to raise_error(described_class::Error, /must not be empty/)
+  end
+
+  it "keeps normalized configuration immutable" do
+    input = ["app/graphql/**/*.rb"]
+    config = described_class::Config.new("include" => input)
+
+    expect(config.values).to be_frozen
+    expect(config["include"]).to be_frozen
+    expect { config["include"] << "lib/**/*.rb" }.to raise_error(FrozenError)
+    input << "changed/**/*.rb"
+    expect(config["include"]).to eq(["app/graphql/**/*.rb"])
   end
 
   it "keeps boot and parse failures as fixed execution errors" do

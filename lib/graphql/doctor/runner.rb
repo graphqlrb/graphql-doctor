@@ -32,7 +32,8 @@ module GraphQL
           path: @config["require"].to_s, start_line: 1, end_line: 1,
           start_column: 0, end_column: 1, start_offset: 0, end_offset: 1
         )
-        diagnostic = Diagnostic.new(code: "GQLD101", severity: "error", message: e.message, location: location)
+        message = e.message.sub(/\AGQLD101:\s*/, "")
+        diagnostic = Diagnostic.new(code: "GQLD101", severity: "error", message: message, location: location)
         diagnostics = defined?(source) && source ? static_diagnostics(source) : []
         Result.new(diagnostics: diagnostics + [diagnostic], runtime_error: true)
       end

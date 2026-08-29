@@ -27,7 +27,7 @@ module GraphQL
             next unless reflectable_type?(type)
 
             fields = (type.respond_to?(:fields) ? type.fields.values : []).filter_map do |field|
-              reflect_field(field) if field.owner == type
+              reflect_field(field) if owned_field?(field, type)
             end
             next if fields.empty? && built_in?(type)
 
@@ -49,18 +49,21 @@ module GraphQL
           resolver_owner = field.resolver || owner
           resolver_method = field.resolver ? field.resolver.resolve_method : field.resolver_method
           source_options = source_field_options(owner.name, field.graphql_name)
+          object_class = underlying_object_class(owner)
           {
             "graphql_name" => field.graphql_name,
             "owner" => owner.name,
             "method_sym" => field.method_sym.to_s,
             "resolver_method" => resolver_method.to_s,
-            "hash_key" => configured_hash_key(field_value(field, :hash_key)) || source_options[:hash_key],
-            "dig_keys" => field_value(field, :dig_keys) || source_options[:dig],
+            "hash_key" => configured_hash_key(member_value(field, :hash_key)) || source_options[:hash_key],
+            "dig_keys" => member_value(field, :dig_keys) || source_options[:dig],
             "resolver_class" => field.resolver&.name,
             "type" => field.type.to_type_signature,
             "extras" => field.extras.map(&:to_s),
             "extensions" => field.extensions.map { |extension| extension.class.name },
             "resolver_source_location" => method_source_location(resolver_owner, resolver_method),
+            "underlying_object_class" => object_class&.name,
+            "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
             "arguments" => field_arguments(field).map { |argument| reflect_argument(argument) }
           }
         end
@@ -75,7 +78,7 @@ module GraphQL
             "has_default" => argument.default_value?,
             "default_value" => argument.default_value? ? argument.default_value : nil,
             "loads" => constant_name(argument.loads),
-            "as" => nil,
+            "as" => member_value(argument, :as)&.to_s,
             "prepare" => prepare_value(argument.prepare)
           }
         end
@@ -96,6 +99,7 @@ module GraphQL
             type["fields"].filter_map { |field| field["resolver_class"] }
           end
           candidates = @source_index.types.filter_map do |definition|
+            next if definition.confidence == :dynamic
             next unless resolver_namespace?(definition.owner)
             next unless resolver_class?(definition.owner)
 
@@ -149,13 +153,15 @@ module GraphQL
           field ? field.options : {}
         end
 
-        def field_value(field, name)
-          return field.public_send(name) if field.respond_to?(name)
+        def member_value(member, name)
+          return member.public_send(name) if member.respond_to?(name)
 
-          field.instance_variable_get("@#{name}")
+          member.instance_variable_get("@#{name}")
         end
 
         def constant_source_location(name)
+          return unless name
+
           Object.const_source_location(name)
         rescue NameError
           nil
@@ -165,12 +171,21 @@ module GraphQL
           value.respond_to?(:name) ? value.name : value&.to_s
         end
 
+        def underlying_object_class(owner)
+          return unless owner.is_a?(Class) && owner < GraphQL::Schema::Object && owner.respond_to?(:object_class)
+
+          object_class = owner.object_class
+          object_class if object_class.is_a?(Class) && object_class.name && !(object_class <= Hash)
+        rescue StandardError
+          nil
+        end
+
         def prepare_value(value)
           value.is_a?(Symbol) ? value.to_s : (value if value.is_a?(String))
         end
 
         def built_in?(type)
-          type.name.start_with?("GraphQL::")
+          type.name&.start_with?("GraphQL::")
         end
 
         def type_kind(type)
@@ -184,7 +199,13 @@ module GraphQL
         end
 
         def reflectable_type?(type)
-          type.name && supported_type?(type) && !type.graphql_name.start_with?("__")
+          supported_type?(type) && !type.graphql_name.start_with?("__")
+        end
+
+        def owned_field?(field, type)
+          return true if field.owner == type
+
+          field.owner < GraphQL::Schema::Mutation && !built_in?(field.owner)
         end
       end
     end
