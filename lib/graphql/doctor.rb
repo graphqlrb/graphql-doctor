@@ -5,6 +5,9 @@ require_relative "doctor/version"
 require_relative "doctor/location"
 require_relative "doctor/diagnostic"
 require_relative "doctor/config"
+require_relative "doctor/ir"
+require_relative "doctor/source/loader"
+require_relative "doctor/source/name_mangler"
 
 module GraphQL
   module Doctor

@@ -1,0 +1,116 @@
+# frozen_string_literal: true
+
+require_relative "../ir"
+
+module GraphQL
+  module Doctor
+    module Source
+      INDEX_COLLECTIONS = %i[
+        types fields arguments method_definitions interfaces dynamics comments diagnostics
+      ].freeze
+
+      Index = Struct.new(
+        *INDEX_COLLECTIONS,
+        keyword_init: true
+      ) do
+        def initialize(**attributes)
+          super(**INDEX_COLLECTIONS.to_h { |name| [name, Array(attributes[name])] })
+        end
+
+        def merge(other)
+          self.class.new(**INDEX_COLLECTIONS.to_h { |name| [name, public_send(name) + other.public_send(name)] })
+        end
+
+        def to_h
+          INDEX_COLLECTIONS.to_h { |name| [name, public_send(name).map { |value| serialize(value) }] }
+        end
+
+        def self.from_h(hash)
+          values = hash.transform_keys(&:to_sym)
+          new(
+            types: Array(values[:types]).map { |value| record(IR::TypeDefinition, value, :location) },
+            fields: Array(values[:fields]).map { |value| field(value) },
+            arguments: Array(values[:arguments]).map { |value| argument(value) },
+            method_definitions: Array(values[:method_definitions]).map { |value| method_definition(value) },
+            interfaces: Array(values[:interfaces]).map do |value|
+              record(IR::InterfaceImplementation, value, :location)
+            end,
+            dynamics: Array(values[:dynamics]).map { |value| record(IR::DynamicDefinition, value, :location) },
+            comments: Array(values[:comments]).map { |value| record(IR::SourceComment, value, :location) },
+            diagnostics: Array(values[:diagnostics]).map { |value| Diagnostic.from_h(value) }
+          )
+        end
+
+        class << self
+          private
+
+          def field(value)
+            values = symbolize(value)
+            values[:ruby_name] = values[:ruby_name]&.to_sym
+            values[:confidence] = values[:confidence]&.to_sym
+            values[:options] = symbolize(values[:options] || {})
+            values[:arguments] = Array(values[:arguments]).map { |argument_value| argument(argument_value) }
+            %i[block_location definition_location].each { |key| values[key] = location(values[key]) }
+            IR::FieldDefinition.new(**values)
+          end
+
+          def argument(value)
+            values = symbolize(value)
+            %i[ruby_name required as confidence].each do |key|
+              values[key] = values[key]&.to_sym if values[key].is_a?(String)
+            end
+            values[:field_name] = values[:field_name]&.to_sym
+            values[:definition_location] = location(values[:definition_location])
+            IR::ArgumentDefinition.new(**values)
+          end
+
+          def method_definition(value)
+            values = symbolize(value)
+            %i[name visibility].each { |key| values[key] = values[key]&.to_sym }
+            %i[required_keywords optional_keywords].each do |key|
+              values[key] = Array(values[key]).map(&:to_sym)
+            end
+            values[:keyword_defaults] = symbolize(values[:keyword_defaults] || {})
+            locations = symbolize(values[:parameter_locations] || {})
+            values[:parameter_locations] = locations.transform_values do |location_value|
+              location(location_value)
+            end
+            values[:location] = location(values[:location])
+            IR::MethodDefinition.new(**values)
+          end
+
+          def record(type, value, *location_keys)
+            values = symbolize(value)
+            values[:kind] = values[:kind]&.to_sym if values.key?(:kind)
+            values[:confidence] = values[:confidence]&.to_sym if values.key?(:confidence)
+            values[:reason] = values[:reason]&.to_sym if values.key?(:reason)
+            location_keys.each { |key| values[key] = location(values[key]) }
+            type.new(**values)
+          end
+
+          def location(value)
+            value && Location.from_h(value)
+          end
+
+          def symbolize(value)
+            value.transform_keys(&:to_sym)
+          end
+        end
+
+        private
+
+        def serialize(value)
+          hash = value.to_h
+          hash.transform_values do |item|
+            case item
+            when Location then item.to_h
+            when Array then item.map { |nested| nested.respond_to?(:to_h) ? serialize(nested) : nested }
+            when Hash then item.transform_values { |nested| nested.is_a?(Location) ? nested.to_h : nested }
+            else item
+            end
+          end
+        end
+      end
+    end
+  end
+end

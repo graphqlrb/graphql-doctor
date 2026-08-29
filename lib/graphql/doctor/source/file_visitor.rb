@@ -1,0 +1,287 @@
+# frozen_string_literal: true
+
+require_relative "index"
+require_relative "name_mangler"
+
+module GraphQL
+  module Doctor
+    module Source
+      class FileVisitor < Prism::Visitor
+        LOOP_METHODS = %i[each map collect filter select reject times upto downto].freeze
+
+        attr_reader :index
+
+        def initialize(path:, source:, comments: [])
+          super()
+          @path = path
+          @source = source
+          @owners = []
+          @visibilities = []
+          @dynamic_reason = nil
+          @current_field = nil
+          @forced_visibility = nil
+          @index = Index.new(comments: comments.map { |comment| source_comment(comment) })
+        end
+
+        def visit_class_node(node)
+          visit_namespace(node, :class)
+        end
+
+        def visit_module_node(node)
+          visit_namespace(node, :module)
+        end
+
+        def visit_if_node(node)
+          with_dynamic(:conditional) { super }
+        end
+
+        def visit_unless_node(node)
+          with_dynamic(:conditional) { super }
+        end
+
+        def visit_case_node(node)
+          with_dynamic(:conditional) { super }
+        end
+
+        def visit_call_node(node)
+          return visit_visibility(node) if %i[private protected public].include?(node.name)
+          return with_dynamic(:loop) { super } if LOOP_METHODS.include?(node.name) && node.block
+
+          case node.name
+          when :field then visit_field(node)
+          when :argument then visit_argument(node)
+          when :implements then visit_implements(node)
+          when :include, :extend then record_dynamic(node, node.name)
+          else super
+          end
+        end
+
+        def visit_def_node(node)
+          parameters = node.parameters
+          required = []
+          optional = []
+          defaults = {}
+          parameter_locations = {}
+
+          Array(parameters&.keywords).each do |parameter|
+            name = parameter.name
+            parameter_locations[name] = parameter_location(parameter.name_loc)
+            if parameter.is_a?(Prism::RequiredKeywordParameterNode)
+              required << name
+            else
+              optional << name
+              defaults[name] = parameter.value.slice
+            end
+          end
+
+          rest = parameters&.keyword_rest
+          @index.method_definitions << IR::MethodDefinition.new(
+            owner: owner,
+            name: node.name,
+            visibility: @forced_visibility || visibility,
+            singleton: !node.receiver.nil?,
+            required_keywords: required,
+            optional_keywords: optional,
+            keyword_defaults: defaults,
+            accepts_keyword_rest: rest.is_a?(Prism::KeywordRestParameterNode),
+            forbids_keywords: rest.is_a?(Prism::NoKeywordsParameterNode),
+            positionals: positional_parameters(parameters),
+            location: location(node.name_loc),
+            parameter_locations: parameter_locations,
+            dynamic: rest.is_a?(Prism::ForwardingParameterNode)
+          )
+          super
+        end
+
+        private
+
+        def visit_namespace(node, kind)
+          path = constant_path(node.constant_path)
+          @owners << path
+          @visibilities << :public
+          @index.types << IR::TypeDefinition.new(
+            owner: owner,
+            superclass: node.respond_to?(:superclass) && node.superclass&.slice,
+            kind: kind,
+            location: location(node.constant_path.location),
+            confidence: @dynamic_reason ? :dynamic : :certain
+          )
+          visit(node.body) if node.body
+        ensure
+          @visibilities.pop
+          @owners.pop
+        end
+
+        def visit_field(node)
+          arguments = Array(node.arguments&.arguments)
+          name_node = arguments[0]
+          return record_dynamic(node, :field, @dynamic_reason || :non_literal_name) unless literal_name(name_node)
+
+          field = IR::FieldDefinition.new(
+            owner: owner,
+            graphql_name: NameMangler.graphql_name(literal_name(name_node)),
+            ruby_name: literal_name(name_node).to_sym,
+            type_expression: arguments[1]&.slice,
+            options: keyword_options(arguments),
+            arguments: [],
+            block_location: node.block && location(node.block.location),
+            definition_location: location(name_node.value_loc),
+            confidence: @dynamic_reason ? :dynamic : :certain
+          )
+          @index.fields << field
+          record_dynamic(node, :field) if @dynamic_reason
+
+          previous = @current_field
+          @current_field = field
+          visit_children(node)
+          field.arguments.concat(@index.arguments.select do |argument|
+            argument.owner == field.owner && argument.field_name == field.ruby_name
+          end)
+        ensure
+          @current_field = previous
+        end
+
+        def visit_argument(node)
+          arguments = Array(node.arguments&.arguments)
+          name_node = arguments[0]
+          return record_dynamic(node, :argument, @dynamic_reason || :non_literal_name) unless literal_name(name_node)
+
+          options = keyword_options(arguments)
+          required = options.fetch(:required, true)
+          definition = IR::ArgumentDefinition.new(
+            owner: owner,
+            field_name: @current_field&.ruby_name,
+            graphql_name: NameMangler.graphql_name(literal_name(name_node)),
+            ruby_name: literal_name(name_node).to_sym,
+            type_expression: arguments[1]&.slice,
+            required: required,
+            default_value: options.fetch(:default_value, :no_default),
+            loads: options[:loads],
+            as: options[:as],
+            prepare: options[:prepare],
+            extras: options.fetch(:extras, []),
+            definition_location: location(name_node.value_loc),
+            confidence: @dynamic_reason ? :dynamic : :certain
+          )
+          @index.arguments << definition
+          record_dynamic(node, :argument) if @dynamic_reason
+          visit_children(node)
+        end
+
+        def visit_implements(node)
+          Array(node.arguments&.arguments).each do |argument|
+            @index.interfaces << IR::InterfaceImplementation.new(
+              owner: owner, interface: argument.slice, location: location(argument.location)
+            )
+          end
+          visit_children(node)
+        end
+
+        def visit_visibility(node)
+          definitions = Array(node.arguments&.arguments).grep(Prism::DefNode)
+          if definitions.any?
+            previous = @forced_visibility
+            @forced_visibility = node.name
+            definitions.each { |definition| visit(definition) }
+            @forced_visibility = previous
+            return
+          end
+
+          names = Array(node.arguments&.arguments).filter_map { |argument| literal_name(argument)&.to_sym }
+          if names.empty?
+            @visibilities[-1] = node.name
+          else
+            @index.method_definitions.each do |method|
+              method.visibility = node.name if method.owner == owner && names.include?(method.name)
+            end
+          end
+        end
+
+        def keyword_options(arguments)
+          hash = arguments.find { |argument| argument.is_a?(Prism::KeywordHashNode) }
+          return {} unless hash
+
+          hash.elements.each_with_object({}) do |element, values|
+            next unless element.is_a?(Prism::AssocNode)
+
+            key = literal_name(element.key)&.to_sym
+            values[key] = literal_value(element.value) if key
+          end
+        end
+
+        def literal_value(node)
+          case node
+          when Prism::SymbolNode then node.unescaped.to_sym
+          when Prism::StringNode then node.unescaped
+          when Prism::TrueNode then true
+          when Prism::FalseNode then false
+          when Prism::NilNode then nil
+          when Prism::IntegerNode, Prism::FloatNode then node.value
+          when Prism::ArrayNode then node.elements.map { |element| literal_value(element) }
+          else node.slice
+          end
+        end
+
+        def literal_name(node)
+          node.unescaped if node.is_a?(Prism::SymbolNode) || node.is_a?(Prism::StringNode)
+        end
+
+        def positional_parameters(parameters)
+          return [] unless parameters
+
+          (parameters.requireds + parameters.optionals + parameters.posts).map do |parameter|
+            parameter.respond_to?(:name) ? parameter.name : parameter.slice
+          end
+        end
+
+        def constant_path(node)
+          path = node.slice.delete_prefix("::")
+          return path if @owners.empty? || node.slice.start_with?("::")
+
+          "#{owner}::#{path}"
+        end
+
+        def owner
+          @owners.last
+        end
+
+        def visibility
+          @visibilities.last || :public
+        end
+
+        def with_dynamic(reason)
+          previous = @dynamic_reason
+          @dynamic_reason = reason
+          yield
+        ensure
+          @dynamic_reason = previous
+        end
+
+        def record_dynamic(node, kind, reason = @dynamic_reason || :metaprogramming)
+          @index.dynamics << IR::DynamicDefinition.new(
+            owner: owner, kind: kind, reason: reason, location: location(node.location)
+          )
+        end
+
+        def source_comment(comment)
+          IR::SourceComment.new(text: comment.slice, location: location(comment.location))
+        end
+
+        def visit_children(node)
+          node.each_child_node { |child| visit(child) }
+        end
+
+        def parameter_location(prism_location)
+          value = location(prism_location)
+          return value unless @source.byteslice(prism_location.end_offset - 1, 1) == ":"
+
+          Location.new(**value.to_h, end_column: value.end_column - 1, end_offset: value.end_offset - 1)
+        end
+
+        def location(prism_location)
+          Location.from_prism(@path, prism_location)
+        end
+      end
+    end
+  end
+end
