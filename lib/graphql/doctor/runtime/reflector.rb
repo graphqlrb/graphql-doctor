@@ -64,11 +64,11 @@ module GraphQL
             "resolver_source_location" => method_source_location(resolver_owner, resolver_method),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
-            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument) }
+            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field) }
           }
         end
 
-        def reflect_argument(argument)
+        def reflect_argument(argument, field)
           {
             "graphql_name" => argument.graphql_name,
             "keyword" => argument.keyword.to_s,
@@ -79,8 +79,22 @@ module GraphQL
             "default_value" => argument.default_value? ? argument.default_value : nil,
             "loads" => constant_name(argument.loads),
             "as" => member_value(argument, :as)&.to_s,
-            "prepare" => prepare_value(argument.prepare)
+            "prepare" => prepare_value(argument.prepare),
+            "prepare_source_location" => prepare_source_location(argument.prepare, field)
           }
+        end
+
+        def prepare_source_location(prepare, field)
+          return unless prepare.is_a?(String) || prepare.is_a?(Symbol)
+
+          method = if field.resolver
+                     field.resolver.public_method(prepare)
+                   else
+                     field.owner.public_instance_method(prepare)
+                   end
+          method.source_location
+        rescue NameError
+          nil
         end
 
         def field_arguments(field)

@@ -142,7 +142,8 @@ RSpec.describe GraphQL::Doctor::Source do
     Dir.mktmpdir do |directory|
       File.write(
         File.join(directory, "schema.rb"),
-        "class Query\n field :hello, String, hash_key: :name, extras: [:lookahead]\nend\n"
+        "class Query\n field :hello, String, hash_key: :name, extras: [:lookahead]\n" \
+        "def normalize(value, context = nil); end\nend\n"
       )
       config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
       loader = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true)
@@ -150,6 +151,7 @@ RSpec.describe GraphQL::Doctor::Source do
       warm = loader.load
       expect(warm.to_h).to eq(cold.to_h)
       expect(warm.fields.first.options).to include(hash_key: :name, extras: [:lookahead])
+      expect(warm.method_definitions.first.positionals).to eq(%i[value context])
       expect(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).length).to eq(1)
     end
   end
@@ -199,6 +201,27 @@ RSpec.describe GraphQL::Doctor::Source do
       positionals: %i[a b c], required_positionals: 2, optional_positionals: 1,
       accepts_positional_rest: true, required_keywords: [:key], optional_keywords: [:other],
       accepts_keyword_rest: true
+    )
+  end
+
+  it "tracks singleton-class methods and their visibility" do
+    index = parse(<<~RUBY)
+      class Resolver
+        class << self
+          private
+          def hidden(value, context); end
+
+          public
+          def normalize(value, context); end
+        end
+
+        def self.other(value, context); end
+        private_class_method :other
+      end
+    RUBY
+
+    expect(index.method_definitions.map { |method| [method.name, method.singleton, method.visibility] }).to eq(
+      [[:hidden, true, :private], [:normalize, true, :public], [:other, true, :private]]
     )
   end
 

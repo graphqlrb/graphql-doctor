@@ -237,19 +237,20 @@ RSpec.describe GraphQL::Doctor::Checks do
     expect(diagnostics(rest, runtime_ir)).to be_empty
   end
 
-  it "accepts a class prepare method with the value and context signature" do
+  it "uses the actual field and resolver prepare dispatch routes" do
     source = source_index(<<~RUBY)
       class Resolver
         field :run, String do
           argument :value, String
         end
         def run(value:); end
+        def resolve(value:); end
         def self.normalize(value, context); end
       end
     RUBY
     runtime_ir = runtime([
                            field(
-                             owner: "Resolver", name: :run,
+                             owner: "Resolver", name: :run, resolver: "Resolver",
                              arguments: [argument(name: :value, prepare: "normalize")]
                            )
                          ])
@@ -262,11 +263,68 @@ RSpec.describe GraphQL::Doctor::Checks do
           argument :value, String
         end
         def run(value:); end
+        def resolve(value:); end
         def normalize(value, unexpected); end
         def self.normalize(value, context); end
       end
     RUBY
-    expect(diagnostics(shadowed, runtime_ir).map(&:code)).to eq(["GQLD205"])
+    expect(diagnostics(shadowed, runtime_ir)).to be_empty
+
+    singleton_class = source_index(<<~RUBY)
+      class Resolver
+        field :run, String do
+          argument :value, String
+        end
+        def run(value:); end
+        def resolve(value:); end
+        class << self
+          def normalize(value, context); end
+        end
+      end
+    RUBY
+    expect(diagnostics(singleton_class, runtime_ir)).to be_empty
+
+    hidden = source_index(<<~RUBY)
+      class Resolver
+        field :run, String do
+          argument :value, String
+        end
+        def run(value:); end
+        def resolve(value:); end
+        def self.normalize(value, context); end
+        private_class_method :normalize
+      end
+    RUBY
+    expect(diagnostics(hidden, runtime_ir).map(&:code)).to eq(["GQLD205"])
+
+    object_field = runtime([
+                             field(
+                               owner: "Resolver", name: :run,
+                               arguments: [argument(name: :value, prepare: "normalize")]
+                             )
+                           ])
+    expect(diagnostics(source, object_field).map(&:code)).to eq(["GQLD205"])
+
+    inherited = source_index(<<~RUBY)
+      class BaseResolver
+        def self.normalize(value, context); end
+      end
+      class Resolver < BaseResolver
+        field :run, String do
+          argument :value, String
+        end
+        def resolve(value:); end
+      end
+    RUBY
+    inherited_runtime = runtime([
+                                  field(
+                                    owner: "Resolver", name: :run, resolver: "Resolver",
+                                    arguments: [argument(name: :value, prepare: "normalize").merge(
+                                      "prepare_source_location" => ["/app/schema.rb", 2]
+                                    )]
+                                  )
+                                ])
+    expect(diagnostics(inherited, inherited_runtime)).to be_empty
   end
 
   it "checks callback extras and unexpected required keywords" do

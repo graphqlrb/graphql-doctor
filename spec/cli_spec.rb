@@ -13,9 +13,11 @@ RSpec.describe GraphQL::Doctor::CLI do
   end
 
   it "prints the version" do
-    out = StringIO.new
-    expect(described_class.start(["version"], out: out, err: StringIO.new)).to eq(0)
-    expect(out.string).to eq("#{GraphQL::Doctor::VERSION}\n")
+    %w[version --version -v].each do |argument|
+      out = StringIO.new
+      expect(described_class.start([argument], out: out, err: StringIO.new)).to eq(0)
+      expect(out.string).to eq("#{GraphQL::Doctor::VERSION}\n")
+    end
   end
 
   it "dumps schemas and reports full source coverage" do

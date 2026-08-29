@@ -20,6 +20,7 @@ module GraphQL
           @dynamic_reason = nil
           @current_field = nil
           @forced_visibility = nil
+          @singleton_depth = 0
           @index = Index.new(comments: comments.map { |comment| source_comment(comment) })
         end
 
@@ -55,8 +56,22 @@ module GraphQL
           with_dynamic(:loop) { super }
         end
 
+        def visit_singleton_class_node(node)
+          return unless owner && node.expression.is_a?(Prism::SelfNode)
+
+          @singleton_depth += 1
+          @visibilities << :public
+          begin
+            visit(node.body) if node.body
+          ensure
+            @visibilities.pop
+            @singleton_depth -= 1
+          end
+        end
+
         def visit_call_node(node)
           return visit_visibility(node) if %i[private protected public].include?(node.name)
+          return visit_class_visibility(node) if %i[private_class_method public_class_method].include?(node.name)
           return with_dynamic(:loop) { super } if LOOP_METHODS.include?(node.name) && node.block
           return visit_schema_dsl(node) if %i[field argument implements].include?(node.name)
 
@@ -91,7 +106,7 @@ module GraphQL
             owner: owner,
             name: node.name,
             visibility: @forced_visibility || visibility,
-            singleton: !node.receiver.nil?,
+            singleton: !node.receiver.nil? || @singleton_depth.positive?,
             required_keywords: required,
             optional_keywords: optional,
             keyword_defaults: defaults,
@@ -121,6 +136,8 @@ module GraphQL
 
         def visit_namespace(node, kind)
           path = constant_path(node.constant_path)
+          previous_singleton_depth = @singleton_depth
+          @singleton_depth = 0
           @owners << path
           @visibilities << :public
           @index.types << IR::TypeDefinition.new(
@@ -134,6 +151,7 @@ module GraphQL
         ensure
           @visibilities.pop
           @owners.pop
+          @singleton_depth = previous_singleton_depth
         end
 
         def visit_field(node)
@@ -219,6 +237,22 @@ module GraphQL
             @index.method_definitions.each do |method|
               method.visibility = node.name if method.owner == owner && names.include?(method.name)
             end
+          end
+        end
+
+        def visit_class_visibility(node)
+          visibility = node.name == :private_class_method ? :private : :public
+          definitions = Array(node.arguments&.arguments).grep(Prism::DefNode)
+          if definitions.any?
+            previous = @forced_visibility
+            @forced_visibility = visibility
+            definitions.each { |definition| visit(definition) }
+            @forced_visibility = previous
+          end
+
+          names = Array(node.arguments&.arguments).filter_map { |argument| literal_name(argument)&.to_sym }
+          @index.method_definitions.each do |method|
+            method.visibility = visibility if method.owner == owner && method.singleton && names.include?(method.name)
           end
         end
 

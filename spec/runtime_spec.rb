@@ -73,11 +73,34 @@ RSpec.describe GraphQL::Doctor::Runtime do
     actor = rename.fetch("arguments").find { |argument| argument["graphql_name"] == "actorId" }
     expect(actor["as"]).to eq("actor")
 
+    search = query.fetch("fields").find { |field| field["graphql_name"] == "search" }
+    expect(search.fetch("arguments").first["prepare_source_location"]).to be_an(Array)
+
     payload = runtime.fetch("types").find { |type| type["name"] == "RenameUserPayload" }
     expect(payload).to include("ruby_class" => nil)
     expect(payload.fetch("fields").map { |field| [field["owner"], field["graphql_name"]] }).to include(
       ["Mutations::RenameUser", "user"]
     )
+  end
+
+  it "executes every resolver style in the valid fixture" do
+    queries = [
+      '{ post { id title } search(term: " value ") { id } echo(value: " value ") }',
+      '{ user(userId: "1", friendIds: ["2"], nickname: "n", tag: "t") { id name } }',
+      'mutation { createPost(title: "T") { post { id title } } }',
+      'mutation { renameUser(input: { actorId: "1", name: "N" }) { user { id name } } }'
+    ]
+
+    results = queries.map do |query|
+      result = DummySchema.execute(query)
+      expect(result["errors"]).to be_nil, result.to_h.inspect
+      expect(result["data"]).not_to be_nil
+      result
+    end
+    expect(results[0].dig("data", "echo")).to eq("value")
+    expect(results[1].dig("data", "user")).to eq("id" => "1", "name" => "n:t:1")
+    expect(results[2].dig("data", "createPost", "post", "title")).to eq("T")
+    expect(results[3].dig("data", "renameUser", "user")).to eq("id" => "1", "name" => "N")
   end
 
   it "reflects every supported non-scalar type kind" do
@@ -144,6 +167,22 @@ RSpec.describe GraphQL::Doctor::Runtime do
 
       File.write(path, JSON.generate("version" => 1, "types" => [nil]))
       expect { GraphQL::Doctor::Runtime::Dump.read(path) }.to raise_error(GraphQL::Doctor::Error, /type must/)
+
+      field = {
+        "owner" => "Query", "graphql_name" => "run", "method_sym" => "run", "resolver_method" => "run",
+        "resolver_source_location" => [1, "bad"],
+        "arguments" => [{"graphql_name" => "value", "keyword" => "value", "prepare" => 1}]
+      }
+      File.write(path, JSON.generate("version" => 1, "types" => [{"fields" => [field]}]))
+      expect do
+        GraphQL::Doctor::Runtime::Dump.read(path)
+      end.to raise_error(GraphQL::Doctor::Error, /field values are invalid/)
+
+      field["resolver_source_location"] = nil
+      File.write(path, JSON.generate("version" => 1, "types" => [{"fields" => [field]}]))
+      expect do
+        GraphQL::Doctor::Runtime::Dump.read(path)
+      end.to raise_error(GraphQL::Doctor::Error, /argument is invalid/)
     end
   end
 

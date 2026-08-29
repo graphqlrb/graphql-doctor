@@ -48,16 +48,56 @@ module GraphQL
           valid = field.is_a?(Hash) && keys.all? { |key| field[key].is_a?(String) }
           raise Error, "Schema dump field is invalid" unless valid
 
+          validate_field_values(field)
+
           arguments = field.fetch("arguments", [])
-          extras = field.fetch("extras", [])
-          unless arguments.is_a?(Array) && extras.is_a?(Array) && extras.all?(String)
-            raise Error, "Schema dump field collections must be arrays"
-          end
-          return if arguments.all? do |argument|
-            argument.is_a?(Hash) && %w[graphql_name keyword].all? { |key| argument[key].is_a?(String) }
-          end
+          validate_field_collections(arguments, field.fetch("extras", []), field.fetch("extensions", []))
+          return if arguments.all? { |argument| valid_argument?(argument) }
 
           raise Error, "Schema dump argument is invalid"
+        end
+
+        def validate_field_values(field)
+          unless %w[resolver_class type hash_key underlying_object_class].all? do |key|
+            optional_string?(field, key)
+          end
+            raise Error, "Schema dump field values are invalid"
+          end
+          unless source_location?(field["resolver_source_location"]) &&
+                 optional_boolean?(field, "underlying_method_defined")
+            raise Error, "Schema dump field values are invalid"
+          end
+        end
+
+        def validate_field_collections(arguments, extras, extensions)
+          unless arguments.is_a?(Array) && [extras, extensions].all? do |items|
+            items.is_a?(Array) && items.all?(String)
+          end
+            raise Error, "Schema dump field collections must be arrays"
+          end
+        end
+
+        def valid_argument?(argument)
+          return false unless argument.is_a?(Hash)
+          return false unless %w[graphql_name keyword].all? { |key| argument[key].is_a?(String) }
+          return false unless %w[type loads as prepare].all? { |key| optional_string?(argument, key) }
+          return false unless source_location?(argument["prepare_source_location"])
+
+          %w[non_null required has_default].all? do |key|
+            !argument.key?(key) || argument[key] == true || argument[key] == false
+          end
+        end
+
+        def optional_string?(value, key)
+          !value.key?(key) || value[key].nil? || value[key].is_a?(String)
+        end
+
+        def optional_boolean?(value, key)
+          !value.key?(key) || value[key].nil? || value[key] == true || value[key] == false
+        end
+
+        def source_location?(value)
+          value.nil? || (value.is_a?(Array) && value.length == 2 && value[0].is_a?(String) && value[1].is_a?(Integer))
         end
       end
     end

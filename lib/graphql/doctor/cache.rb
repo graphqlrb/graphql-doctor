@@ -8,7 +8,7 @@ require_relative "source/index"
 module GraphQL
   module Doctor
     class Cache
-      FORMAT_VERSION = 2
+      FORMAT_VERSION = 3
 
       def initialize(directory: ".graphql-doctor/cache")
         @directory = directory

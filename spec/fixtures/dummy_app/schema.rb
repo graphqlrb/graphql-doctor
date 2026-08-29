@@ -36,11 +36,11 @@ module Resolvers
     argument :tag, String, required: :nullable
 
     def resolve(user:, friends: nil, nickname:, tag:, lookahead:)
-      {id: user, name: lookahead ? "#{nickname}:#{tag}:#{friends&.length}" : nil}
+      {id: user[:id], name: lookahead ? "#{nickname}:#{tag}:#{friends&.length}" : nil}
     end
 
     def ready?(**arguments)
-      [true, arguments]
+      !arguments.empty?
     end
 
     def authorized?(**arguments)
@@ -57,7 +57,7 @@ module Resolvers
       []
     end
 
-    def normalize(value)
+    def self.normalize(value, _context)
       value.strip
     end
   end
@@ -70,7 +70,7 @@ module Mutations
     field :user, Types::UserType
 
     def resolve(actor:, name: nil)
-      {user: {id: actor, name: name}}
+      {user: actor.merge(name: name)}
     end
   end
 
@@ -90,10 +90,21 @@ module Types
     field :user, resolver: Resolvers::UserResolver
     field :search, resolver: Resolvers::SearchResolver
     field :post, PostType, null: false
+    field :echo, String do
+      argument :value, String, prepare: :normalize
+    end
     include SharedUserFields
 
     def post
       {id: "1", title: "GraphQL"}
+    end
+
+    def echo(value:)
+      value
+    end
+
+    def normalize(value)
+      value.strip
     end
 
     field :conditional, String if false
@@ -109,4 +120,12 @@ end
 class DummySchema < GraphQL::Schema
   query Types::QueryType
   mutation Types::MutationType
+
+  def self.object_from_id(id, _context)
+    {id: id, name: "User #{id}"}
+  end
+
+  def self.resolve_type(_abstract_type, _object, _context)
+    Types::UserType
+  end
 end

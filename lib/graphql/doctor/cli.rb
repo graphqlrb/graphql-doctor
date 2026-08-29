@@ -44,9 +44,10 @@ module GraphQL
           return 0
         end
 
+        @argv[0] = {"--version" => "version", "-v" => "version"}.fetch(@argv.first, @argv.first)
         command = @argv.first&.start_with?("-") ? "check" : (@argv.shift || "check")
         case command
-        when "version", "--version", "-v"
+        when "version"
           @out.puts(VERSION)
           0
         when "help", "--help", "-h"

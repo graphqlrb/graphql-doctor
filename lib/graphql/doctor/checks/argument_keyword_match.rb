@@ -76,12 +76,16 @@ module GraphQL
             name = argument["prepare"]
             next unless name
 
-            instance_method = find_method(owner, name)
-            method, positional_count = if instance_method&.visibility == :public
-                                         [instance_method, 1]
+            method, positional_count = if field.runtime["resolver_class"]
+                                         [find_singleton_method(
+                                           owner, name, source_location: argument["prepare_source_location"]
+                                         ), 2]
                                        else
-                                         [find_singleton_method(owner, name), 2]
+                                         [find_method(
+                                           owner, name, source_location: argument["prepare_source_location"]
+                                         ), 1]
                                        end
+            next if argument["prepare_source_location"] && !method
             next if valid_prepare_method?(method, positional_count)
 
             source = source_argument(field, argument)

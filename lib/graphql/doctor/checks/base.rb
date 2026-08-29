@@ -39,10 +39,10 @@ module GraphQL
           end || method_at(source_location, name: name, singleton: false)
         end
 
-        def find_singleton_method(owner, name)
+        def find_singleton_method(owner, name, source_location: nil)
           @source_index.method_definitions.find do |method|
             method.owner == owner && method.name == name.to_sym && method.singleton
-          end
+          end || method_at(source_location, name: name, singleton: true)
         end
 
         def method_target(field)
