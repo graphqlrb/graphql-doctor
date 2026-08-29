@@ -1,7 +1,7 @@
-# GQLD302: Ruby requires an unknown keyword
+# GQLD302: Ruby requires an input GraphQL cannot provide
 
-- Cause: a required Ruby keyword has no runtime GraphQL argument or extra.
-- Runtime impact: resolver dispatch raises a missing keyword error.
-- Fix: rename/remove the keyword or declare the matching GraphQL argument.
+- Cause: a required Ruby keyword has no runtime GraphQL argument or extra, or the resolver requires a positional argument.
+- Runtime impact: resolver dispatch raises a missing keyword or wrong-number-of-arguments error.
+- Fix: rename/remove the keyword, declare the matching GraphQL argument, or change positional parameters to keywords.
 - False positives: extensions may supply unknown values; model them as extras or accept `**arguments`.
 - Suppression: use `graphql-doctor:disable GQLD302`.

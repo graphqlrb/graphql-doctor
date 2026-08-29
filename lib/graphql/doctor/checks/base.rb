@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../ir"
+
 module GraphQL
   module Doctor
     module Checks
@@ -57,7 +59,48 @@ module GraphQL
                    runtime["method_sym"]
                  end
           name = name.to_sym
-          [owner, name, find_method(owner, name, source_location: runtime["resolver_source_location"])]
+          method = reflected_method(
+            owner,
+            name,
+            source_location: runtime["resolver_source_location"],
+            signature: runtime["resolver_signature"],
+            fallback_location: source.definition_location
+          )
+          [owner, name, method]
+        end
+
+        def reflected_method(owner, name, source_location:, signature:, fallback_location:)
+          source_method = method_at(source_location, name: name, singleton: false)
+          if signature
+            return runtime_method(
+              owner, name, signature,
+              source_method&.location || fallback_location,
+              source_method&.parameter_locations || {}
+            )
+          end
+
+          source_method || find_method(owner, name, source_location: source_location)
+        end
+
+        def runtime_method(owner, name, signature, location, parameter_locations)
+          IR::MethodDefinition.new(
+            owner: owner,
+            name: name.to_sym,
+            visibility: signature.fetch("visibility").to_sym,
+            singleton: false,
+            required_keywords: signature.fetch("required_keywords").map(&:to_sym),
+            optional_keywords: signature.fetch("optional_keywords").map(&:to_sym),
+            keyword_defaults: {},
+            accepts_keyword_rest: signature.fetch("accepts_keyword_rest"),
+            forbids_keywords: false,
+            positionals: [],
+            location: location,
+            parameter_locations: parameter_locations,
+            dynamic: false,
+            required_positionals: signature.fetch("required_positionals"),
+            optional_positionals: signature.fetch("optional_positionals"),
+            accepts_positional_rest: signature.fetch("accepts_positional_rest")
+          )
         end
 
         def method_at(source_location, name:, singleton:)

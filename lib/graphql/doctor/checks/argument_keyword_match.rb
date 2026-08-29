@@ -54,6 +54,7 @@ module GraphQL
           (expected[:maybe] & method.required_keywords).each do |keyword|
             diagnostics << required_optional(field, method, keyword)
           end
+          diagnostics << required_positional(field, method) if method.required_positionals.to_i.positive?
           diagnostics
         end
 
@@ -121,8 +122,15 @@ module GraphQL
           return [] unless field.runtime["resolver_class"]
 
           locations = field.runtime.fetch("callback_source_locations", {})
+          signatures = field.runtime.fetch("callback_signatures", {})
           %i[ready? authorized?].filter_map do |name|
-            method = find_method(owner, name, source_location: locations[name.to_s])
+            method = reflected_method(
+              owner,
+              name,
+              source_location: locations[name.to_s],
+              signature: signatures[name.to_s],
+              fallback_location: field.source.definition_location
+            )
             next unless method && !method.dynamic
 
             accepted = method.required_keywords + method.optional_keywords
@@ -239,6 +247,17 @@ module GraphQL
             "Optional Ruby keyword `#{keyword}:` has no known GraphQL argument",
             method.parameter_locations.fetch(keyword, method.location),
             fingerprint: fingerprint(field, "GQLD305", keyword)
+          )
+        end
+
+        def required_positional(field, method)
+          count = method.required_positionals
+          noun = count == 1 ? "argument" : "arguments"
+          diagnostic(
+            "GQLD302",
+            "Resolver method `##{method.name}` requires #{count} positional #{noun}, but GraphQL passes keywords only",
+            method.location || field.source.definition_location,
+            fingerprint: fingerprint(field, "GQLD302", "positional")
           )
         end
 

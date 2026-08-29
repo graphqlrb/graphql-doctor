@@ -113,6 +113,27 @@ RSpec.describe GraphQL::Doctor::Checks do
     )
   end
 
+  it "uses runtime visibility while preserving the source method location" do
+    source = source_index(<<~RUBY)
+      class Resolver
+        field :run, String
+        def run; end
+      end
+    RUBY
+    signature = {
+      "visibility" => "private", "required_keywords" => [], "optional_keywords" => [],
+      "accepts_keyword_rest" => false, "required_positionals" => 0,
+      "optional_positionals" => 0, "accepts_positional_rest" => false
+    }
+    runtime_field = field(owner: "Resolver", name: :run).merge(
+      "resolver_source_location" => ["/app/schema.rb", 3], "resolver_signature" => signature
+    )
+
+    result = diagnostics(source, runtime([runtime_field]))
+    expect(result.map(&:code)).to eq(["GQLD204"])
+    expect(result.first.location.start_line).to eq(3)
+  end
+
   it "does not mistake a method: target for a type resolver method" do
     source = source_index(<<~RUBY)
       class Query

@@ -65,10 +65,9 @@ module GraphQL
             "type" => field.type.to_type_signature,
             "extras" => field.extras.map(&:to_s),
             "extensions" => field.extensions.map { |extension| extension.class.name },
-            "resolver_source_location" => method_source_location(resolver_owner, resolver_method),
+            **method_metadata(resolver_owner, resolver_method, field.resolver),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
-            "callback_source_locations" => callback_source_locations(field.resolver),
             "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field) }
           }
         end
@@ -121,12 +120,45 @@ module GraphQL
           !required_keywords && required <= positional_count && maximum_valid
         end
 
-        def callback_source_locations(resolver)
+        def callback_methods(resolver)
           return {} unless resolver
 
-          %i[ready? authorized?].to_h do |name|
-            [name.to_s, method_source_location(resolver, name)]
-          end
+          %i[ready? authorized?].to_h { |name| [name.to_s, instance_method(resolver, name)] }.compact
+        end
+
+        def method_metadata(owner, name, resolver_class)
+          resolver = instance_method(owner, name)
+          callbacks = callback_methods(resolver_class)
+          {
+            "resolver_source_location" => resolver&.source_location,
+            "resolver_signature" => method_signature(owner, name, resolver),
+            "callback_source_locations" => callbacks.transform_values(&:source_location),
+            "callback_signatures" => callbacks.transform_values do |method|
+              method_signature(resolver_class, method.name, method)
+            end
+          }
+        end
+
+        def method_signature(owner, name, method)
+          return unless method
+
+          parameters = method.parameters
+          {
+            "visibility" => method_visibility(owner, name).to_s,
+            "required_keywords" => parameters.filter_map { |kind, key| key.to_s if kind == :keyreq },
+            "optional_keywords" => parameters.filter_map { |kind, key| key.to_s if kind == :key },
+            "accepts_keyword_rest" => parameters.any? { |kind, _key| kind == :keyrest },
+            "required_positionals" => parameters.count { |kind, _key| kind == :req },
+            "optional_positionals" => parameters.count { |kind, _key| kind == :opt },
+            "accepts_positional_rest" => parameters.any? { |kind, _key| kind == :rest }
+          }
+        end
+
+        def method_visibility(owner, name)
+          return :public if owner.public_method_defined?(name)
+          return :protected if owner.protected_method_defined?(name)
+
+          :private
         end
 
         def field_arguments(field)
@@ -180,8 +212,8 @@ module GraphQL
           name.split("::").reduce(Object) { |namespace, part| namespace.const_get(part, false) }
         end
 
-        def method_source_location(owner, method_name)
-          owner.instance_method(method_name).source_location
+        def instance_method(owner, method_name)
+          owner.instance_method(method_name)
         rescue NameError
           nil
         end

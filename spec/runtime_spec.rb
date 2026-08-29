@@ -64,6 +64,48 @@ module InvalidPrepareFixture
   end
 end
 
+module ExternalSignatureFixture
+  class BadResolveBase < GraphQL::Schema::Resolver
+    type String, null: false
+    argument :value, String
+
+    def resolve(wrong:) = wrong
+  end
+
+  class BadResolve < BadResolveBase
+  end
+
+  class BadReadyBase < GraphQL::Schema::Resolver
+    type String, null: false
+    argument :value, String
+
+    def resolve(value:) = value
+    def ready?(_object, **_arguments) = true
+  end
+
+  class BadReady < BadReadyBase
+  end
+
+  class BadPositionalBase < GraphQL::Schema::Resolver
+    type String, null: false
+
+    def resolve(value) = value
+  end
+
+  class BadPositional < BadPositionalBase
+  end
+
+  class Query < GraphQL::Schema::Object
+    field :bad_resolve, resolver: BadResolve
+    field :bad_ready, resolver: BadReady
+    field :bad_positional, resolver: BadPositional
+  end
+
+  class Schema < GraphQL::Schema
+    query Query
+  end
+end
+
 RSpec.describe GraphQL::Doctor::Runtime do
   let(:fixture_root) { File.expand_path("fixtures/dummy_app", __dir__) }
   let(:config) do
@@ -101,6 +143,12 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expected_dispatch = Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.1.8") ? "object" : "resolver"
     expect(search.fetch("arguments").first["prepare_method_dispatch"]).to eq(expected_dispatch)
     expect(search.fetch("callback_source_locations")).to include("ready?" => an_instance_of(Array))
+    expect(user.fetch("resolver_signature")).to include(
+      "required_keywords" => %w[user nickname tag lookahead], "optional_keywords" => ["friends"]
+    )
+    expect(user.fetch("callback_signatures").fetch("ready?")).to include(
+      "accepts_keyword_rest" => true, "required_positionals" => 0
+    )
 
     payload = runtime.fetch("types").find { |type| type["name"] == "RenameUserPayload" }
     expect(payload).to include("ruby_class" => nil)
@@ -143,6 +191,41 @@ RSpec.describe GraphQL::Doctor::Runtime do
     type = runtime.fetch("types").find { |item| item["ruby_class"] == "InvalidPrepareFixture::Query" }
     field = type.fetch("fields").first
     expect(field.fetch("arguments").first["prepare_method_valid"]).to be(false)
+  end
+
+  it "checks inherited runtime signatures when their source is excluded" do
+    source_text = <<~RUBY
+      module ExternalSignatureFixture
+        class BadResolve < BadResolveBase; end
+        class BadReady < BadReadyBase; end
+        class BadPositional < BadPositionalBase; end
+        class Query
+          field :bad_resolve, resolver: BadResolve
+          field :bad_ready, resolver: BadReady
+          field :bad_positional, resolver: BadPositional
+        end
+      end
+    RUBY
+    source = Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), source_text)
+      local_config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      GraphQL::Doctor::Source::Loader.new(root: directory, config: local_config, cache: false).load
+    end
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(ExternalSignatureFixture::Schema).call
+    correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+    result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+
+    expect(result.map(&:code)).to contain_exactly("GQLD301", "GQLD302", "GQLD302", "GQLD307")
+    expect(result.map(&:message)).to include(a_string_matching(/requires 1 positional argument/))
+    expect do
+      ExternalSignatureFixture::Schema.execute('{ badResolve(value: "x") }')
+    end.to raise_error(ArgumentError, /wrong/)
+    expect do
+      ExternalSignatureFixture::Schema.execute('{ badReady(value: "x") }')
+    end.to raise_error(ArgumentError, /wrong number of arguments/)
+    expect do
+      ExternalSignatureFixture::Schema.execute("{ badPositional }")
+    end.to raise_error(ArgumentError, /wrong number of arguments/)
   end
 
   it "reflects every supported non-scalar type kind" do
@@ -193,6 +276,15 @@ RSpec.describe GraphQL::Doctor::Runtime do
       path = File.join(directory, "schema.json")
       File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(runtime, io) }
       expect(GraphQL::Doctor::Runtime::Dump.read(path)).to eq(runtime)
+
+      runtime.fetch("types").each do |type|
+        type.fetch("fields").each do |field|
+          field.delete("resolver_signature")
+          field.delete("callback_signatures")
+        end
+      end
+      File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(runtime, io) }
+      expect(GraphQL::Doctor::Runtime::Dump.read(path)).to eq(runtime)
     end
   end
 
@@ -235,6 +327,13 @@ RSpec.describe GraphQL::Doctor::Runtime do
 
       field["arguments"] = []
       field["callback_source_locations"] = {"ready?" => ["resolver.rb", "bad"]}
+      File.write(path, JSON.generate("version" => 1, "types" => [{"fields" => [field]}]))
+      expect do
+        GraphQL::Doctor::Runtime::Dump.read(path)
+      end.to raise_error(GraphQL::Doctor::Error, /field values are invalid/)
+
+      field["callback_source_locations"] = {}
+      field["resolver_signature"] = {"visibility" => "public"}
       File.write(path, JSON.generate("version" => 1, "types" => [{"fields" => [field]}]))
       expect do
         GraphQL::Doctor::Runtime::Dump.read(path)

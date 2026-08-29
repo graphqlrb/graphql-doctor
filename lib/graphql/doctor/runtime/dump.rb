@@ -64,7 +64,9 @@ module GraphQL
             raise Error, "Schema dump field values are invalid"
           end
           unless source_location?(field["resolver_source_location"]) &&
-                 optional_boolean?(field, "underlying_method_defined") && callback_locations?(field)
+                 optional_boolean?(field, "underlying_method_defined") &&
+                 method_signature?(field["resolver_signature"]) &&
+                 callback_locations?(field) && callback_signatures?(field)
             raise Error, "Schema dump field values are invalid"
           end
         end
@@ -106,6 +108,28 @@ module GraphQL
           callbacks = field.fetch("callback_source_locations", {})
           callbacks.is_a?(Hash) && callbacks.keys.all? { |name| %w[ready? authorized?].include?(name) } &&
             callbacks.values.all? { |location| source_location?(location) }
+        end
+
+        def callback_signatures?(field)
+          callbacks = field.fetch("callback_signatures", {})
+          callbacks.is_a?(Hash) && callbacks.keys.all? { |name| %w[ready? authorized?].include?(name) } &&
+            callbacks.values.all? { |signature| method_signature?(signature) }
+        end
+
+        def method_signature?(signature)
+          return true if signature.nil?
+          return false unless signature.is_a?(Hash)
+          return false unless %w[public protected private].include?(signature["visibility"])
+          return false unless %w[required_keywords optional_keywords].all? do |key|
+            signature[key].is_a?(Array) && signature[key].all?(String)
+          end
+          return false unless %w[accepts_keyword_rest accepts_positional_rest].all? do |key|
+            [true, false].include?(signature[key])
+          end
+
+          %w[required_positionals optional_positionals].all? do |key|
+            signature[key].is_a?(Integer) && signature[key] >= 0
+          end
         end
       end
     end
