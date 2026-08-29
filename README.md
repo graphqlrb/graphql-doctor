@@ -64,7 +64,7 @@ Set `require_suppression_reason: true` to ignore suppression comments without tr
 
 ## Development
 
-Run `bundle exec rake test` and `bundle exec rubocop`. See [diagnostic references](docs/diagnostics) for causes and fixes.
+Run `bundle exec rake test`. See [diagnostic references](docs/diagnostics) for causes and fixes.
 
 ## License
 
