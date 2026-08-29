@@ -148,7 +148,7 @@ module GraphQL
           diagnostic(
             "GQLD301",
             message,
-            source&.definition_location || field.source.definition_location,
+            method.parameter_locations[suggestion] || source&.definition_location || field.source.definition_location,
             suggestions: suggestion_message ? [Suggestion.new(message: suggestion_message)] : [],
             fingerprint: fingerprint(field, "GQLD301", keyword)
           )
@@ -189,7 +189,13 @@ module GraphQL
         end
 
         def source_argument(field, runtime_argument)
-          field.source.arguments.find do |argument|
+          candidates = field.source.arguments
+          if field.runtime["resolver_class"]
+            candidates += @source_index.arguments.select do |argument|
+              argument.owner == field.runtime["resolver_class"] && argument.field_name.nil?
+            end
+          end
+          candidates.find do |argument|
             argument.graphql_name == runtime_argument["graphql_name"] ||
               argument.ruby_name.to_s == runtime_argument["keyword"]
           end

@@ -3,4 +3,8 @@ require: schema.rb
 include:
   - "*.rb"
 allow_underlying_object:
+  - Types::Node
   - Types::UserType
+  - Types::PostType
+  - Mutations::RenameUser
+  - Mutations::CreatePost

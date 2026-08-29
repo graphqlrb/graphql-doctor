@@ -42,6 +42,8 @@ RSpec.describe GraphQL::Doctor::Source do
     )
     expect(method.parameter_locations[:post].start_column).to eq(13)
     expect(method.parameter_locations[:post].end_column).to eq(17)
+    expect(index).to be_frozen
+    expect(field).to be_frozen
   end
 
   it "marks conditional and loop definitions as dynamic" do
@@ -73,6 +75,34 @@ RSpec.describe GraphQL::Doctor::Source do
       loader = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true)
       expect(loader.load.to_h).to eq(loader.load.to_h)
       expect(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).length).to eq(1)
+    end
+  end
+
+  it "parses independent files in parallel" do
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "one.rb"), "class One\n field :one, String\nend\n")
+      File.write(File.join(directory, "two.rb"), "class Two\n field :two, String\nend\n")
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      index = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load([], jobs: 2)
+
+      expect(index.types.map(&:owner)).to contain_exactly("One", "Two")
+    end
+  end
+
+  it "indexes a representative batch within the performance budget" do
+    Dir.mktmpdir do |directory|
+      100.times do |index|
+        File.write(
+          File.join(directory, "type_#{index}.rb"),
+          "class Type#{index}\n field :value, String\nend\n"
+        )
+      end
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      index = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load([], jobs: 4)
+
+      expect(index.fields.length).to eq(100)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 10
     end
   end
 

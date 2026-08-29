@@ -17,18 +17,24 @@ module GraphQL
       def check(paths = [])
         source = Source::Loader.new(root: @root, config: @config, cache: @cache).load(paths, jobs: @jobs)
         runtime = load_runtime(source)
-        return Result.new(diagnostics: source.diagnostics, runtime_error: false) unless runtime
+        return Result.new(diagnostics: static_diagnostics(source), runtime_error: false) unless runtime
 
         correlation = Correlation::Correlator.new(source, runtime)
         diagnostics = Checks::Engine.new(source, runtime, correlation, @config).call
-        Result.new(diagnostics: source.diagnostics + diagnostics, runtime_error: false)
+        diagnostics = Suppression.filter(
+          source.diagnostics + diagnostics,
+          source.comments,
+          require_reason: @config["require_suppression_reason"]
+        )
+        Result.new(diagnostics: diagnostics, runtime_error: false)
       rescue Error => e
         location = Location.new(
           path: @config["require"].to_s, start_line: 1, end_line: 1,
           start_column: 0, end_column: 1, start_offset: 0, end_offset: 1
         )
         diagnostic = Diagnostic.new(code: "GQLD101", severity: "error", message: e.message, location: location)
-        Result.new(diagnostics: [diagnostic], runtime_error: true)
+        diagnostics = defined?(source) && source ? static_diagnostics(source) : []
+        Result.new(diagnostics: diagnostics + [diagnostic], runtime_error: true)
       end
 
       private
@@ -41,6 +47,23 @@ module GraphQL
         Runtime::Reflector.new(
           schema, source_index: source, abstract_classes: @config["abstract_classes"]
         ).call
+      end
+
+      def static_diagnostics(source)
+        diagnostics = source.diagnostics.dup
+        if @config.check_enabled?("GQLD103")
+          diagnostics.concat(source.dynamics.map do |definition|
+            Diagnostic.new(
+              code: "GQLD103",
+              severity: @config.severity_for("GQLD103", "info"),
+              message: "Dynamic #{definition.kind} definition could not be analyzed",
+              location: definition.location
+            )
+          end)
+        end
+        Suppression.filter(
+          diagnostics, source.comments, require_reason: @config["require_suppression_reason"]
+        )
       end
     end
   end

@@ -25,6 +25,14 @@ module GraphQL
           INDEX_COLLECTIONS.to_h { |name| [name, public_send(name).map { |value| serialize(value) }] }
         end
 
+        def freeze!
+          INDEX_COLLECTIONS.each do |name|
+            public_send(name).each { |value| deep_freeze(value) }
+            public_send(name).freeze
+          end
+          freeze
+        end
+
         def self.from_h(hash)
           values = hash.transform_keys(&:to_sym)
           new(
@@ -109,6 +117,21 @@ module GraphQL
             else item
             end
           end
+        end
+
+        def deep_freeze(value)
+          case value
+          when Array
+            value.each { |item| deep_freeze(item) }
+          when Hash
+            value.each do |key, item|
+              deep_freeze(key)
+              deep_freeze(item)
+            end
+          when Struct
+            value.each_pair { |_name, item| deep_freeze(item) }
+          end
+          value.freeze
         end
       end
     end

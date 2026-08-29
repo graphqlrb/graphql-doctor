@@ -144,4 +144,22 @@ RSpec.describe GraphQL::Doctor::Checks do
 
     expect(diagnostics(source, runtime_ir, config).map(&:code)).to eq(["GQLD307"])
   end
+
+  it "keeps source-only and dynamic diagnostics opt-in" do
+    source = source_index(<<~RUBY)
+      class Query
+        field :normal, String
+        field :conditional, String if enabled?
+      end
+    RUBY
+    runtime_ir = runtime([])
+    config = GraphQL::Doctor::Config.new(
+      "checks" => {
+        "GQLD102" => {"enabled" => true},
+        "GQLD103" => {"enabled" => true}
+      }
+    )
+
+    expect(diagnostics(source, runtime_ir, config).map(&:code)).to include("GQLD102", "GQLD103")
+  end
 end

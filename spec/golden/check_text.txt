@@ -1,0 +1,4 @@
+spec/fixtures/broken_resolver.rb:4:15: error GQLD303: GraphQL keyword `title:` may be omitted but `#resolve` requires it
+    def resolve(title:); end
+                ^^^^^
+  Use `title: nil` or add a GraphQL default.

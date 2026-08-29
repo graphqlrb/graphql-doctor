@@ -34,4 +34,13 @@ RSpec.describe GraphQL::Doctor do
   it "rejects unknown configuration keys" do
     expect { described_class::Config.new("typo" => true) }.to raise_error(described_class::Error, /typo/)
   end
+
+  it "rejects unknown nested settings" do
+    expect do
+      described_class::Config.new("checks" => {"GQLD301" => {"typo" => true}})
+    end.to raise_error(described_class::Error, /Unknown check setting/)
+    expect do
+      described_class::Config.new("experimental" => {"future" => true})
+    end.to raise_error(described_class::Error, /Unknown experimental setting/)
+  end
 end

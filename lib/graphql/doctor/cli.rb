@@ -4,6 +4,9 @@ require "optparse"
 require "etc"
 require_relative "../doctor"
 require_relative "reporters/text"
+require_relative "reporters/json"
+require_relative "reporters/sarif"
+require_relative "reporters/github"
 
 module GraphQL
   module Doctor
@@ -42,6 +45,7 @@ module GraphQL
         when "check" then check
         when "dump-schema" then dump_schema
         when "coverage" then coverage
+        when "explain" then explain
         else
           @err.puts("Command #{command.inspect} is not implemented yet")
           return 2
@@ -71,7 +75,7 @@ module GraphQL
         diagnostics.sort_by! do |diagnostic|
           [diagnostic.location.path, diagnostic.location.start_line, diagnostic.location.start_column, diagnostic.code]
         end
-        Reporters::Text.new(io: output_io(values[:out]), color: values[:color]).report(diagnostics)
+        reporter(values[:format], output_io(values[:out]), values[:color]).report(diagnostics)
         @err.puts("Runtime checks skipped: --no-boot") unless values[:boot] || values[:schema_dump]
         return 2 if result.runtime_error
 
@@ -122,6 +126,17 @@ module GraphQL
         write_output(values[:out]) { |io| Runtime::Dump.write(runtime, io) }
       end
 
+      def explain
+        code = @argv.shift.to_s.upcase
+        raise Error, "A diagnostic code is required" unless code.match?(/\AGQLD\d+\z/)
+
+        path = File.expand_path("../../../docs/diagnostics/#{code}.md", __dir__)
+        raise Error, "Unknown diagnostic code: #{code}" unless File.file?(path)
+
+        @out.write(File.read(path))
+        0
+      end
+
       def coverage
         values = options
         return 0 unless values
@@ -161,6 +176,16 @@ module GraphQL
         return @out unless path
 
         @output_file = File.open(path, "w")
+      end
+
+      def reporter(format, io, color)
+        type = {
+          "text" => Reporters::Text,
+          "json" => Reporters::Json,
+          "sarif" => Reporters::Sarif,
+          "github" => Reporters::Github
+        }.fetch(format) { raise Error, "Unknown output format: #{format}" }
+        type.new(io: io, color: color)
       end
     end
   end

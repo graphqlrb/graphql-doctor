@@ -26,7 +26,9 @@ module GraphQL
           @schema.types.values.filter_map do |type|
             next unless type.respond_to?(:fields) && type.name && !type.graphql_name.start_with?("__")
 
-            fields = type.fields.values.filter_map { |field| reflect_field(field) }
+            fields = type.fields.values.filter_map do |field|
+              reflect_field(field) if field.owner == type
+            end
             next if fields.empty? && built_in?(type)
 
             {
@@ -45,7 +47,7 @@ module GraphQL
           return if owner.name.nil?
 
           resolver_owner = field.resolver || owner
-          resolver_method = field.resolver_method
+          resolver_method = field.resolver ? field.resolver.resolve_method : field.resolver_method
           {
             "graphql_name" => field.graphql_name,
             "owner" => owner.name,
@@ -58,7 +60,7 @@ module GraphQL
             "extras" => field.extras.map(&:to_s),
             "extensions" => field.extensions.map { |extension| extension.class.name },
             "resolver_source_location" => method_source_location(resolver_owner, resolver_method),
-            "arguments" => field.arguments.values.map { |argument| reflect_argument(argument) }
+            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument) }
           }
         end
 
@@ -75,6 +77,15 @@ module GraphQL
             "as" => nil,
             "prepare" => prepare_value(argument.prepare)
           }
+        end
+
+        def field_arguments(field)
+          resolver = field.resolver
+          if defined?(GraphQL::Schema::RelayClassicMutation) && resolver && resolver < GraphQL::Schema::RelayClassicMutation
+            return resolver.all_argument_definitions.reject { |argument| argument.keyword == :client_mutation_id }
+          end
+
+          field.arguments.values
         end
 
         def orphan_members

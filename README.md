@@ -1,39 +1,71 @@
-# Graphql::Doctor
+# graphql-doctor
 
-TODO: Delete this and the text below, and describe your gem
-
-Welcome to your new gem! In this directory, you'll find the files you need to be able to package up your Ruby library into a gem. Put your Ruby code in the file `lib/graphql/doctor`. To experiment with that code, run `bin/console` for an interactive prompt.
+`graphql-doctor` maps GraphQL-Ruby's runtime schema back to Prism-parsed Ruby source and checks resolver contracts before a query reaches production.
 
 ## Installation
 
-TODO: Replace `UPDATE_WITH_YOUR_GEM_NAME_IMMEDIATELY_AFTER_RELEASE_TO_RUBYGEMS_ORG` with your gem name right after releasing it to RubyGems.org. Please do not do it earlier due to security reasons. Alternatively, replace this section with instructions to install your gem from git if you don't plan to release to RubyGems.org.
+Add it to the application that owns the schema:
 
-Install the gem and add to the application's Gemfile by executing:
-
-```bash
-bundle add UPDATE_WITH_YOUR_GEM_NAME_IMMEDIATELY_AFTER_RELEASE_TO_RUBYGEMS_ORG
+```ruby
+group :development, :test do
+  gem "graphql-doctor"
+end
 ```
 
-If bundler is not being used to manage dependencies, install the gem by executing:
+The gem supports Ruby 3.1+ and GraphQL-Ruby 2.0+. Its only runtime dependency is Prism.
 
-```bash
-gem install UPDATE_WITH_YOUR_GEM_NAME_IMMEDIATELY_AFTER_RELEASE_TO_RUBYGEMS_ORG
+## Configuration
+
+Create `.graphql-doctor.yml` in the application root:
+
+```yaml
+schema: MyAppSchema
+require: ./config/environment
+include:
+  - app/graphql/**/*.rb
+exclude:
+  - app/graphql/legacy/**/*.rb
+
+checks:
+  GQLD201: { severity: warning }
+  GQLD305: { enabled: true }
+
+allow_underlying_object:
+  - Types::UserType
+abstract_classes:
+  - Mutations::BaseMutation
 ```
 
-## Usage
+## Commands
 
-TODO: Write usage instructions here
+```sh
+bundle exec graphql-doctor check
+bundle exec graphql-doctor check app/graphql --format github
+bundle exec graphql-doctor dump-schema --out tmp/schema.json
+bundle exec graphql-doctor check --no-boot --schema-dump tmp/schema.json
+bundle exec graphql-doctor coverage
+bundle exec graphql-doctor explain GQLD301
+```
+
+`check` exits with `0` when the configured threshold is clear, `1` for diagnostics at or above `--fail-level`, and `2` for configuration or boot failures. Formats are `text`, `json`, `sarif`, and `github`. `NO_COLOR` and `--no-color` disable ANSI output.
+
+For CI split boot from checking by passing the output of `dump-schema` to `--schema-dump`. Cache files are stored under `.graphql-doctor/cache`; add `.graphql-doctor/` to the target application's `.gitignore`.
+
+## Suppression
+
+Suppress one line or a whole file:
+
+```ruby
+def resolve(id:) # graphql-doctor:disable GQLD301 -- handled by an extension
+# graphql-doctor:disable-file GQLD201 -- objects provide all fields
+```
+
+Set `require_suppression_reason: true` to ignore suppression comments without trailing reasons.
 
 ## Development
 
-After checking out the repo, run `bin/setup` to install dependencies. Then, run `rake spec` to run the tests. You can also run `bin/console` for an interactive prompt that will allow you to experiment.
-
-To install this gem onto your local machine, run `bundle exec rake install`. To release a new version, update the version number in `version.rb`, and then run `bundle exec rake release`, which will create a git tag for the version, push git commits and the created tag, and push the `.gem` file to [rubygems.org](https://rubygems.org).
-
-## Contributing
-
-Bug reports and pull requests are welcome on GitHub at https://github.com/[USERNAME]/graphql-doctor.
+Run `bundle exec rake test` and `bundle exec rubocop`. See [diagnostic references](docs/diagnostics) for causes and fixes.
 
 ## License
 
-The gem is available as open source under the terms of the [MIT License](https://opensource.org/licenses/MIT).
+MIT. See [LICENSE.txt](LICENSE.txt).

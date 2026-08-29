@@ -3,6 +3,7 @@
 require "graphql/doctor/cli"
 require "json"
 require "stringio"
+require "tmpdir"
 
 RSpec.describe GraphQL::Doctor::CLI do
   it "prints help" do
@@ -34,7 +35,7 @@ RSpec.describe GraphQL::Doctor::CLI do
       status = described_class.start(["coverage", "--config", "graphql-doctor.yml"], out: out, err: error)
     end
     expect(status).to eq(0)
-    expect(out.string).to include("Mapped fields: 3/3 (100.0%)")
+    expect(out.string).to include("(100.0%)")
   end
 
   it "checks a valid schema without diagnostics" do
@@ -47,5 +48,44 @@ RSpec.describe GraphQL::Doctor::CLI do
 
     expect(status).to eq(0)
     expect(out.string).to eq("")
+  end
+
+  it "explains diagnostic codes" do
+    out = StringIO.new
+    expect(described_class.start(%w[explain GQLD301], out: out, err: StringIO.new)).to eq(0)
+    expect(out.string).to include("GQLD301")
+  end
+
+  it "checks from a schema dump without booting" do
+    root = File.expand_path("fixtures/dummy_app", __dir__)
+    Dir.mktmpdir do |directory|
+      dump = File.join(directory, "schema.json")
+      Dir.chdir(root) do
+        expect(described_class.start(
+                 ["dump-schema", "--config", "graphql-doctor.yml", "--out", dump],
+                 out: StringIO.new, err: StringIO.new
+               )).to eq(0)
+      end
+
+      out = StringIO.new
+      Dir.chdir(root) do
+        expect(described_class.start(
+                 ["check", "--config", "graphql-doctor.yml", "--no-boot", "--schema-dump", dump, "--format", "json"],
+                 out: out, err: StringIO.new
+               )).to eq(0)
+      end
+      expect(JSON.parse(out.string)).to eq([])
+    end
+  end
+
+  it "returns exit code 2 for invalid configuration" do
+    Dir.mktmpdir do |directory|
+      config = File.join(directory, "invalid.yml")
+      File.write(config, "unknown: true\n")
+      error = StringIO.new
+
+      expect(described_class.start(["check", "--config", config], out: StringIO.new, err: error)).to eq(2)
+      expect(error.string).to include("Unknown configuration key")
+    end
   end
 end

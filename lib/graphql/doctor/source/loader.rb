@@ -11,24 +11,15 @@ module GraphQL
           @root = File.expand_path(root)
           @config = config
           @cache = cache && Cache.new(directory: File.join(@root, ".graphql-doctor/cache"))
+          @config_digest = Digest::SHA256.hexdigest(JSON.generate(config.values))
         end
 
         def load(paths = [], jobs: 1)
           files = discover(paths)
-          return Index.new if files.empty?
+          return Index.new.freeze! if files.empty?
 
-          queue = Queue.new
-          files.each { |path| queue << path }
-          indexes = Array.new([jobs.to_i, files.length].min) do
-            Thread.new do
-              results = []
-              results << parse(queue.pop(true)) until queue.empty?
-              results
-            rescue ThreadError
-              results
-            end
-          end.flat_map(&:value)
-          indexes.reduce(Index.new, &:merge)
+          indexes = parse_files(files, jobs.to_i)
+          indexes.reduce(Index.new, &:merge).freeze!
         end
 
         def discover(paths = [])
@@ -40,6 +31,59 @@ module GraphQL
 
         private
 
+        def parse_files(files, jobs)
+          workers = jobs.clamp(1, files.length)
+          return files.map { |path| parse(path) } if workers == 1
+          return parse_with_forks(files, workers) if Process.respond_to?(:fork) && RUBY_ENGINE == "ruby"
+
+          parse_with_threads(files, workers)
+        end
+
+        def parse_with_threads(files, workers)
+          queue = Queue.new
+          files.each { |path| queue << path }
+          Array.new(workers) do
+            Thread.new do
+              results = []
+              results << parse(queue.pop(true)) until queue.empty?
+              results
+            rescue ThreadError
+              results
+            end
+          end.flat_map(&:value)
+        end
+
+        def parse_with_forks(files, workers)
+          chunks = Array.new(workers) { [] }
+          files.each_with_index { |path, index| chunks[index % workers] << path }
+          children = chunks.map { |chunk| fork_worker(chunk) }
+          children.flat_map do |pid, reader|
+            response = JSON.parse(reader.read)
+            reader.close
+            Process.wait(pid)
+            raise Error, response["message"] if response["status"] == "error"
+
+            response.fetch("indexes").map { |index| Index.from_h(index) }
+          end
+        end
+
+        def fork_worker(files)
+          reader, writer = IO.pipe
+          pid = Process.fork do
+            reader.close
+            begin
+              writer.write(JSON.generate("status" => "ok", "indexes" => files.map { |path| parse(path).to_h }))
+            rescue StandardError => e
+              writer.write(JSON.generate("status" => "error", "message" => e.message))
+            ensure
+              writer.close
+            end
+            exit! 0
+          end
+          writer.close
+          [pid, reader]
+        end
+
         def expand(pattern)
           path = File.expand_path(pattern, @root)
           return Dir.glob(File.join(path, "**/*.rb")) if File.directory?(path)
@@ -49,7 +93,7 @@ module GraphQL
         end
 
         def parse(path)
-          return @cache.fetch(path) { parse_uncached(path) } if @cache
+          return @cache.fetch(path, config_digest: @config_digest) { parse_uncached(path) } if @cache
 
           parse_uncached(path)
         end
