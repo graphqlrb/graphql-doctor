@@ -1,11 +1,37 @@
 # frozen_string_literal: true
 
-RSpec.describe Graphql::Doctor do
-  it "has a version number" do
-    expect(Graphql::Doctor::VERSION).not_to be nil
+require "json"
+require "open3"
+
+RSpec.describe GraphQL::Doctor do
+  it "loads without graphql-ruby and only adds GraphQL::Doctor" do
+    script = <<~RUBY
+      before = Object.const_defined?(:GraphQL) ? GraphQL.constants : []
+      require "graphql/doctor"
+      puts((GraphQL.constants - before).inspect)
+      puts(defined?(GraphQL::Schema).nil?)
+    RUBY
+    lib = File.expand_path("../../lib", __dir__)
+    output, status = Open3.capture2e({}, RbConfig.ruby, "-I#{lib}", "-e", script, unsetenv_others: true)
+    expect(status).to be_success
+    expect(output).to eq("[:Doctor]\ntrue\n")
   end
 
-  it "does something useful" do
-    expect(false).to eq(true)
+  it "round-trips diagnostics through JSON" do
+    location = described_class::Location.new(
+      path: "example.rb", start_line: 1, end_line: 1, start_column: 4, end_column: 8,
+      start_offset: 4, end_offset: 8
+    )
+    diagnostic = described_class::Diagnostic.new(
+      code: "GQLD301", severity: "error", message: "missing keyword", location: location,
+      suggestions: [described_class::Suggestion.new(message: "Use id:", replacement: "id", location: location)]
+    )
+
+    copy = described_class::Diagnostic.from_h(JSON.parse(JSON.generate(diagnostic.to_h)))
+    expect(copy.to_h).to eq(diagnostic.to_h)
+  end
+
+  it "rejects unknown configuration keys" do
+    expect { described_class::Config.new("typo" => true) }.to raise_error(described_class::Error, /typo/)
   end
 end
