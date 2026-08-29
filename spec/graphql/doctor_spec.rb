@@ -13,8 +13,11 @@ RSpec.describe GraphQL::Doctor do
       puts(defined?(GraphQL::Schema).nil?)
     RUBY
     lib = File.expand_path("../../lib", __dir__)
-    output, status = Open3.capture2e({}, RbConfig.ruby, "-I#{lib}", "-e", script, unsetenv_others: true)
-    expect(status).to be_success
+    prism_paths = Gem.loaded_specs.fetch("prism").full_require_paths.map { |path| "-I#{path}" }
+    output, status = Open3.capture2e(
+      {}, RbConfig.ruby, "-I#{lib}", *prism_paths, "-e", script, unsetenv_others: true
+    )
+    expect(status).to be_success, output
     expect(output).to eq("[:Doctor]\ntrue\n")
   end
 
