@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
 require "json"
+require "graphql/doctor/reporters/github"
+require "graphql/doctor/reporters/json"
+require "graphql/doctor/reporters/sarif"
+require "graphql/doctor/reporters/text"
 require "stringio"
+require "tmpdir"
 
 RSpec.describe GraphQL::Doctor::Reporters do
   let(:location) do
@@ -32,6 +37,29 @@ RSpec.describe GraphQL::Doctor::Reporters do
     expect(sarif).to include("version" => "2.1.0")
     expect(result).to include("ruleId" => "GQLD301", "level" => "error")
     expect(result.fetch("partialFingerprints")).not_to be_empty
+  end
+
+  it "declares and emits Unicode code point columns in SARIF" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "unicode.rb")
+      File.write(path, "名前value\n")
+      unicode_location = GraphQL::Doctor::Location.new(
+        path: path, start_line: 1, end_line: 1,
+        start_column: 6, end_column: 11, start_offset: 6, end_offset: 11
+      )
+      item = GraphQL::Doctor::Diagnostic.new(
+        code: diagnostic.code, severity: diagnostic.severity, message: diagnostic.message,
+        location: unicode_location, fingerprint: diagnostic.fingerprint
+      )
+      io = StringIO.new
+
+      described_class::Sarif.new(io: io).report([item])
+      sarif = JSON.parse(io.string)
+      expect(sarif.dig("runs", 0, "columnKind")).to eq("unicodeCodePoints")
+      expect(sarif.dig("runs", 0, "results", 0, "locations", 0, "physicalLocation", "region")).to include(
+        "startColumn" => 3, "endColumn" => 8
+      )
+    end
   end
 
   it "writes GitHub Actions annotations" do

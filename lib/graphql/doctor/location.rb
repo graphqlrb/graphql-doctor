@@ -32,8 +32,20 @@ module GraphQL
       end
 
       def start_code_units_column(encoding = Encoding::UTF_16LE)
-        prefix = File.binread(path, start_offset).split("\n", -1).last
+        code_units_column(start_offset, start_column, encoding)
+      end
+
+      def end_code_units_column(encoding = Encoding::UTF_16LE)
+        code_units_column(end_offset, end_column, encoding)
+      end
+
+      private
+
+      def code_units_column(offset, fallback, encoding)
+        prefix = File.binread(path, offset).split("\n", -1).last
         prefix.force_encoding(Encoding::UTF_8).encode(encoding).bytesize / "a".encode(encoding).bytesize
+      rescue SystemCallError, EncodingError
+        fallback
       end
     end
   end

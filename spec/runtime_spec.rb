@@ -95,10 +95,38 @@ module ExternalSignatureFixture
   class BadPositional < BadPositionalBase
   end
 
+  class RequiredNullableBase < GraphQL::Schema::Resolver
+    type String, null: true
+    argument :tag, String, required: :nullable
+
+    def resolve(tag:) = tag
+  end
+
+  class RequiredNullable < RequiredNullableBase
+  end
+
   class Query < GraphQL::Schema::Object
     field :bad_resolve, resolver: BadResolve
     field :bad_ready, resolver: BadReady
     field :bad_positional, resolver: BadPositional
+    field :required_nullable, resolver: RequiredNullable
+  end
+
+  class Schema < GraphQL::Schema
+    query Query
+  end
+end
+
+module DumpValueFixture
+  class Query < GraphQL::Schema::Object
+    field :keyed, String, hash_key: :value
+    field :nested, String, dig: %i[value name]
+    field :echo, GraphQL::Types::JSON do
+      argument :payload, GraphQL::Types::JSON, required: false,
+                                               default_value: {mode: :fast, values: [Float::NAN, Float::INFINITY]}
+    end
+
+    def echo(payload:) = payload
   end
 
   class Schema < GraphQL::Schema
@@ -199,10 +227,12 @@ RSpec.describe GraphQL::Doctor::Runtime do
         class BadResolve < BadResolveBase; end
         class BadReady < BadReadyBase; end
         class BadPositional < BadPositionalBase; end
+        class RequiredNullable < RequiredNullableBase; end
         class Query
           field :bad_resolve, resolver: BadResolve
           field :bad_ready, resolver: BadReady
           field :bad_positional, resolver: BadPositional
+          field :required_nullable, resolver: RequiredNullable
         end
       end
     RUBY
@@ -226,6 +256,13 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect do
       ExternalSignatureFixture::Schema.execute("{ badPositional }")
     end.to raise_error(ArgumentError, /wrong number of arguments/)
+    query_type = runtime.fetch("types").find do |type|
+      type["ruby_class"] == "ExternalSignatureFixture::Query"
+    end
+    required_nullable = query_type.fetch("fields").find { |field| field["graphql_name"] == "requiredNullable" }
+    expect(required_nullable.dig("arguments", 0, "required")).to be(true)
+    expect(ExternalSignatureFixture::Schema.execute("{ requiredNullable }")["errors"]).not_to be_empty
+    expect(ExternalSignatureFixture::Schema.execute("{ requiredNullable(tag: null) }")["errors"]).to be_nil
   end
 
   it "reflects every supported non-scalar type kind" do
@@ -283,6 +320,28 @@ RSpec.describe GraphQL::Doctor::Runtime do
           field.delete("callback_signatures")
         end
       end
+      File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(runtime, io) }
+      expect(GraphQL::Doctor::Runtime::Dump.read(path)).to eq(runtime)
+    end
+  end
+
+  it "normalizes runtime values to standard JSON before dumping" do
+    source = GraphQL::Doctor::Source::Index.new(
+      fields: [GraphQL::Doctor::IR::FieldDefinition.new(
+        owner: "DumpValueFixture::Query", graphql_name: "keyed", options: {hash_key: :value}
+      )]
+    )
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(DumpValueFixture::Schema, source_index: source).call
+    fields = runtime.fetch("types").find { |type| type["ruby_class"] == "DumpValueFixture::Query" }.fetch("fields")
+    values = fields.to_h { |field| [field["graphql_name"], field] }
+
+    expect(values.fetch("keyed")["hash_key"]).to eq("value")
+    expect(values.fetch("nested")["dig_keys"]).to eq(%w[value name])
+    expect(values.fetch("echo").dig("arguments", 0, "default_value")).to eq(
+      "mode" => "fast", "values" => %w[NaN Infinity]
+    )
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.json")
       File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(runtime, io) }
       expect(GraphQL::Doctor::Runtime::Dump.read(path)).to eq(runtime)
     end

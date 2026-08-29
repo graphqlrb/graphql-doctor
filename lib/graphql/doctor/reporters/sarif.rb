@@ -19,6 +19,7 @@ module GraphQL
             "$schema" => SCHEMA,
             "runs" => [{
               "tool" => {"driver" => driver(diagnostics)},
+              "columnKind" => "unicodeCodePoints",
               "results" => diagnostics.map { |diagnostic| result(diagnostic) }
             }]
           )
@@ -52,9 +53,9 @@ module GraphQL
                 "artifactLocation" => {"uri" => location.path},
                 "region" => {
                   "startLine" => location.start_line,
-                  "startColumn" => location.start_column + 1,
+                  "startColumn" => location.start_code_units_column(Encoding::UTF_32LE) + 1,
                   "endLine" => location.end_line,
-                  "endColumn" => location.end_column + 1
+                  "endColumn" => location.end_code_units_column(Encoding::UTF_32LE) + 1
                 }
               }
             }],

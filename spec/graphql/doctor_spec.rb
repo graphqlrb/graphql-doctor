@@ -2,6 +2,7 @@
 
 require "json"
 require "open3"
+require "tmpdir"
 
 RSpec.describe GraphQL::Doctor do
   it "loads without graphql-ruby and only adds GraphQL::Doctor" do

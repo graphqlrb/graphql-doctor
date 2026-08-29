@@ -28,7 +28,8 @@ module GraphQL
           maybe = []
           field.runtime.fetch("arguments", []).each do |argument|
             source = source_argument(field, argument)
-            present = argument["non_null"] || argument["has_default"] || source&.required == :nullable
+            present = argument.fetch("required", argument["non_null"]) || argument["has_default"] ||
+                      source&.required == :nullable
             (present ? always : maybe) << argument["keyword"].to_sym
           end
           {always: always, maybe: maybe, extras: field.runtime.fetch("extras", []).map(&:to_sym)}

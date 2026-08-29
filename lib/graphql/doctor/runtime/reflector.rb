@@ -59,8 +59,8 @@ module GraphQL
             "owner" => owner.name,
             "method_sym" => field.method_sym.to_s,
             "resolver_method" => resolver_method.to_s,
-            "hash_key" => configured_hash_key(member_value(field, :hash_key)) || source_options[:hash_key],
-            "dig_keys" => member_value(field, :dig_keys) || source_options[:dig],
+            "hash_key" => json_value(configured_hash_key(member_value(field, :hash_key)) || source_options[:hash_key]),
+            "dig_keys" => json_value(member_value(field, :dig_keys) || source_options[:dig]),
             "resolver_class" => field.resolver&.name,
             "type" => field.type.to_type_signature,
             "extras" => field.extras.map(&:to_s),
@@ -80,9 +80,9 @@ module GraphQL
             "keyword" => argument.keyword.to_s,
             "type" => argument.type.to_type_signature,
             "non_null" => argument.type.non_null?,
-            "required" => argument.type.non_null?,
+            "required" => argument.type.non_null? || required_nullable?(argument),
             "has_default" => argument.default_value?,
-            "default_value" => argument.default_value? ? argument.default_value : nil,
+            "default_value" => argument.default_value? ? json_value(argument.default_value) : nil,
             "loads" => constant_name(argument.loads),
             "as" => member_value(argument, :as)&.to_s,
             "prepare" => prepare,
@@ -102,6 +102,18 @@ module GraphQL
           [field.resolver.public_method(prepare), "resolver"]
         rescue NameError
           [nil, nil]
+        end
+
+        def required_nullable?(argument)
+          owner = argument.owner
+          return false unless owner.respond_to?(:validators)
+
+          owner.validators.any? do |validator|
+            next false unless validator.is_a?(GraphQL::Schema::Validator::RequiredValidator)
+
+            names = Array(validator.instance_variable_get(:@one_of))
+            names.one? && GraphQL::Schema::Member::BuildType.camelize(names.first.to_s) == argument.graphql_name
+          end
         end
 
         def public_instance_method(owner, name)
@@ -220,6 +232,16 @@ module GraphQL
 
         def configured_hash_key(value)
           value if value.is_a?(String) || value.is_a?(Symbol)
+        end
+
+        def json_value(value)
+          case value
+          when Hash then value.to_h { |key, item| [key.to_s, json_value(item)] }
+          when Array then value.map { |item| json_value(item) }
+          when Float then value.finite? ? value : value.to_s
+          when String, Integer, TrueClass, FalseClass, NilClass then value
+          else value.to_s
+          end
         end
 
         def source_field_options(owner, graphql_name)
