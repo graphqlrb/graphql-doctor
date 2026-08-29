@@ -50,14 +50,14 @@ module Resolvers
 
   class SearchResolver < GraphQL::Schema::Resolver
     type [Types::PostType], null: false
-    argument :term, String, prepare: :normalize
+    argument :term, String, prepare: :normalize_search
 
     def resolve(**arguments)
       arguments.fetch(:term)
       []
     end
 
-    def self.normalize(value, _context)
+    def self.normalize_search(value, _context)
       value.strip
     end
   end
@@ -91,7 +91,7 @@ module Types
     field :search, resolver: Resolvers::SearchResolver
     field :post, PostType, null: false
     field :echo, String do
-      argument :value, String, prepare: :normalize
+      argument :value, String, prepare: :normalize_echo
     end
     include SharedUserFields
 
@@ -103,8 +103,14 @@ module Types
       value
     end
 
-    def normalize(value)
+    def normalize_echo(value)
       value.strip
+    end
+
+    if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.1.8")
+      def normalize_search(value)
+        value.strip
+      end
     end
 
     field :conditional, String if false

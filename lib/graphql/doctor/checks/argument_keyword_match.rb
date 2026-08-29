@@ -16,7 +16,7 @@ module GraphQL
           expected = expected_keywords(field)
           diagnostics.concat(argument_diagnostics(field, method, expected))
           diagnostics.concat(extra_diagnostics(field, method, expected[:extras]))
-          diagnostics.concat(prepare_diagnostics(field, owner))
+          diagnostics.concat(prepare_diagnostics(field))
           diagnostics.concat(callback_diagnostics(field, owner, expected))
           diagnostics.compact
         end
@@ -71,22 +71,13 @@ module GraphQL
           end
         end
 
-        def prepare_diagnostics(field, owner)
+        def prepare_diagnostics(field)
           field.runtime.fetch("arguments", []).filter_map do |argument|
             name = argument["prepare"]
             next unless name
 
-            method, positional_count = if field.runtime["resolver_class"]
-                                         [find_singleton_method(
-                                           owner, name, source_location: argument["prepare_source_location"]
-                                         ), 2]
-                                       else
-                                         [find_method(
-                                           owner, name, source_location: argument["prepare_source_location"]
-                                         ), 1]
-                                       end
-            next if argument["prepare_source_location"] && !method
-            next if valid_prepare_method?(method, positional_count)
+            owner, method, positional_count = prepare_target(field, argument, name)
+            next if valid_prepare?(method, positional_count, argument)
 
             source = source_argument(field, argument)
             diagnostic(
@@ -98,9 +89,40 @@ module GraphQL
           end
         end
 
+        def prepare_target(field, argument, name)
+          source_location = argument["prepare_source_location"]
+          case argument["prepare_method_dispatch"]
+          when "object"
+            owner = field.runtime["owner"]
+            [owner, find_method(owner, name, source_location: source_location), 1]
+          when "resolver"
+            owner = field.runtime["resolver_class"]
+            [owner, find_singleton_method(owner, name, source_location: source_location), 2]
+          when nil
+            if argument.key?("prepare_method_dispatch")
+              return [field.runtime["resolver_class"] || field.runtime["owner"], nil, 0]
+            end
+
+            legacy_prepare_target(field, name, source_location)
+          end
+        end
+
+        def legacy_prepare_target(field, name, source_location)
+          owner = field.runtime["resolver_class"] || field.runtime["owner"]
+          method = if field.runtime["resolver_class"]
+                     find_singleton_method(owner, name, source_location: source_location)
+                   else
+                     find_method(owner, name, source_location: source_location)
+                   end
+          [owner, method, field.runtime["resolver_class"] ? 2 : 1]
+        end
+
         def callback_diagnostics(field, owner, expected)
+          return [] unless field.runtime["resolver_class"]
+
+          locations = field.runtime.fetch("callback_source_locations", {})
           %i[ready? authorized?].filter_map do |name|
-            method = find_method(owner, name)
+            method = find_method(owner, name, source_location: locations[name.to_s])
             next unless method && !method.dynamic
 
             accepted = method.required_keywords + method.optional_keywords
@@ -108,7 +130,8 @@ module GraphQL
             missing = method.accepts_keyword_rest ? [] : expected_keywords - accepted
             invalid_optional = expected[:maybe] & method.required_keywords
             unexpected = method.required_keywords - expected_keywords
-            next if missing.empty? && invalid_optional.empty? && unexpected.empty?
+            required_positionals = method.required_positionals || 0
+            next if missing.empty? && invalid_optional.empty? && unexpected.empty? && required_positionals.zero?
 
             diagnostic(
               "GQLD307",
@@ -126,7 +149,18 @@ module GraphQL
         end
 
         def valid_prepare_method?(method, positional_count)
-          method && method.visibility == :public && accepts_positionals?(method, positional_count)
+          method && method.visibility == :public && method.required_keywords.empty? &&
+            accepts_positionals?(method, positional_count)
+        end
+
+        def valid_prepare?(method, positional_count, argument)
+          runtime_valid = argument["prepare_method_valid"]
+          return runtime_valid unless runtime_valid.nil?
+          return method.visibility == :public if method&.dynamic
+          return valid_prepare_method?(method, positional_count) if method
+          return argument["prepare_method_valid"] if argument.key?("prepare_method_valid")
+
+          argument["prepare_source_location"]
         end
 
         def experimental_diagnostics(field, owner)

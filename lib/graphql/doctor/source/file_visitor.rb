@@ -235,7 +235,9 @@ module GraphQL
             @visibilities[-1] = node.name
           else
             @index.method_definitions.each do |method|
-              method.visibility = node.name if method.owner == owner && names.include?(method.name)
+              next unless method.owner == owner && method.singleton == @singleton_depth.positive?
+
+              method.visibility = node.name if names.include?(method.name)
             end
           end
         end

@@ -64,7 +64,7 @@ module GraphQL
             raise Error, "Schema dump field values are invalid"
           end
           unless source_location?(field["resolver_source_location"]) &&
-                 optional_boolean?(field, "underlying_method_defined")
+                 optional_boolean?(field, "underlying_method_defined") && callback_locations?(field)
             raise Error, "Schema dump field values are invalid"
           end
         end
@@ -82,6 +82,8 @@ module GraphQL
           return false unless %w[graphql_name keyword].all? { |key| argument[key].is_a?(String) }
           return false unless %w[type loads as prepare].all? { |key| optional_string?(argument, key) }
           return false unless source_location?(argument["prepare_source_location"])
+          return false unless optional_boolean?(argument, "prepare_method_valid")
+          return false unless [nil, "object", "resolver"].include?(argument["prepare_method_dispatch"])
 
           %w[non_null required has_default].all? do |key|
             !argument.key?(key) || argument[key] == true || argument[key] == false
@@ -98,6 +100,12 @@ module GraphQL
 
         def source_location?(value)
           value.nil? || (value.is_a?(Array) && value.length == 2 && value[0].is_a?(String) && value[1].is_a?(Integer))
+        end
+
+        def callback_locations?(field)
+          callbacks = field.fetch("callback_source_locations", {})
+          callbacks.is_a?(Hash) && callbacks.keys.all? { |name| %w[ready? authorized?].include?(name) } &&
+            callbacks.values.all? { |location| source_location?(location) }
         end
       end
     end

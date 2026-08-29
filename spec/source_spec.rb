@@ -223,6 +223,23 @@ RSpec.describe GraphQL::Doctor::Source do
     expect(index.method_definitions.map { |method| [method.name, method.singleton, method.visibility] }).to eq(
       [[:hidden, true, :private], [:normalize, true, :public], [:other, true, :private]]
     )
+
+    scoped = parse(<<~RUBY)
+      class Resolver
+        def self.normalize(value, context); end
+        def normalize(value); end
+        private :normalize
+
+        class << self
+          def other(value, context); end
+          private :other
+        end
+        def other(value); end
+      end
+    RUBY
+    expect(scoped.method_definitions.map { |method| [method.name, method.singleton, method.visibility] }).to eq(
+      [[:normalize, true, :public], [:normalize, false, :private], [:other, true, :private], [:other, false, :public]]
+    )
   end
 
   it "parses independent files in parallel" do

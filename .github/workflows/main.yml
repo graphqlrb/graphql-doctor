@@ -22,8 +22,14 @@ jobs:
           - '3.3'
           - '3.4'
         graphql:
-          - '~> 2.0.0'
+          - '= 2.0.0'
           - '>= 2.0'
+        exclude:
+          - ruby: '3.4'
+            graphql: '= 2.0.0'
+        include:
+          - ruby: '3.4'
+            graphql: '= 2.0.32'
 
     env:
       GRAPHQL_VERSION: ${{ matrix.graphql }}

@@ -152,6 +152,23 @@ RSpec.describe GraphQL::Doctor::Checks do
     expect(diagnostics(source, runtime([runtime_field])).map(&:code)).to contain_exactly("GQLD301", "GQLD302")
   end
 
+  it "uses the runtime source location when a method is redefined" do
+    source = source_index(<<~RUBY)
+      class Resolver
+        field :run, String do
+          argument :value, String
+        end
+        def run(wrong:); end
+        def run(value:); end
+      end
+    RUBY
+    runtime_field = field(
+      owner: "Resolver", name: :run, arguments: [argument(name: :value)]
+    ).merge("resolver_source_location" => ["/app/schema.rb", 6])
+
+    expect(diagnostics(source, runtime([runtime_field]))).to be_empty
+  end
+
   it "does not require resolver methods for hash_key and dig fields" do
     source = source_index(<<~RUBY)
       class Query
@@ -173,14 +190,17 @@ RSpec.describe GraphQL::Doctor::Checks do
         field :run, String do
           argument :value, String
         end
-        def run(value:); end
+        def resolve(value:); end
         def ready?(other:); end
       end
       class Orphan < GraphQL::Schema::Mutation
       end
     RUBY
     runtime_ir = runtime(
-      [field(owner: "Resolver", name: :run, arguments: [argument(name: :value, prepare: "normalize")])],
+      [field(
+        owner: "Resolver", name: :run, resolver: "Resolver",
+        arguments: [argument(name: :value, prepare: "normalize")]
+      )],
       orphans: ["Orphan"]
     )
 
@@ -235,6 +255,17 @@ RSpec.describe GraphQL::Doctor::Checks do
 
     expect(diagnostics(required_context, runtime_ir).map(&:code)).to eq(["GQLD205"])
     expect(diagnostics(rest, runtime_ir)).to be_empty
+
+    required_keyword = source_index(<<~RUBY)
+      class Resolver
+        field :run, String do
+          argument :value, String
+        end
+        def run(value:); end
+        def normalize(value, required:); end
+      end
+    RUBY
+    expect(diagnostics(required_keyword, runtime_ir).map(&:code)).to eq(["GQLD205"])
   end
 
   it "uses the actual field and resolver prepare dispatch routes" do
@@ -320,11 +351,25 @@ RSpec.describe GraphQL::Doctor::Checks do
                                   field(
                                     owner: "Resolver", name: :run, resolver: "Resolver",
                                     arguments: [argument(name: :value, prepare: "normalize").merge(
-                                      "prepare_source_location" => ["/app/schema.rb", 2]
+                                      "prepare_source_location" => ["/app/schema.rb", 2],
+                                      "prepare_method_valid" => true
                                     )]
                                   )
                                 ])
     expect(diagnostics(inherited, inherited_runtime)).to be_empty
+
+    invalid_external = inherited_runtime.dig("types", 0, "fields", 0, "arguments", 0)
+                                        .merge(
+                                          "prepare_source_location" => ["/external/base.rb", 1],
+                                          "prepare_method_valid" => false
+                                        )
+    invalid_runtime = runtime([
+                                field(
+                                  owner: "Resolver", name: :run, resolver: "Resolver",
+                                  arguments: [invalid_external]
+                                )
+                              ])
+    expect(diagnostics(inherited, invalid_runtime).map(&:code)).to eq(["GQLD205"])
   end
 
   it "checks callback extras and unexpected required keywords" do
@@ -333,20 +378,40 @@ RSpec.describe GraphQL::Doctor::Checks do
         field :run, String, extras: [:lookahead] do
           argument :value, String
         end
-        def run(value:, lookahead:); end
-        def ready?(value:); end
+        def resolve(value:, lookahead:); end
+        def ready?(object, value:); end
       end
     RUBY
     runtime_ir = runtime([
                            field(
-                             owner: "Resolver", name: :run, extras: [:lookahead],
+                             owner: "Resolver", name: :run, resolver: "Resolver", extras: [:lookahead],
                              arguments: [argument(name: :value)]
                            )
                          ])
     expect(diagnostics(source, runtime_ir).map(&:code)).to eq(["GQLD307"])
 
-    source = source_index("class Resolver\n field :run, String\n def run; end\n def ready?(admin:); end\nend\n")
-    expect(diagnostics(source, runtime([field(owner: "Resolver", name: :run)])).map(&:code)).to eq(["GQLD307"])
+    source = source_index("class Resolver\n field :run, String\n def resolve; end\n def ready?(admin:); end\nend\n")
+    resolver_field = field(owner: "Resolver", name: :run, resolver: "Resolver")
+    expect(diagnostics(source, runtime([resolver_field])).map(&:code)).to eq(["GQLD307"])
+
+    inherited = source_index(<<~RUBY)
+      class BaseResolver
+        def ready?(object, value:); end
+      end
+      class Resolver < BaseResolver
+        field :run, String do
+          argument :value, String
+        end
+        def resolve(value:); end
+      end
+    RUBY
+    inherited_field = field(
+      owner: "Resolver", name: :run, resolver: "Resolver", arguments: [argument(name: :value)]
+    ).merge("callback_source_locations" => {"ready?" => ["/app/schema.rb", 2]})
+    expect(diagnostics(inherited, runtime([inherited_field])).map(&:code)).to eq(["GQLD307"])
+
+    object_field = field(owner: "Resolver", name: :run)
+    expect(diagnostics(source, runtime([object_field])).map(&:code)).not_to include("GQLD307")
   end
 
   it "validates the opt-in execution API without requiring a legacy resolver" do

@@ -34,15 +34,17 @@ module GraphQL
         end
 
         def find_method(owner, name, source_location: nil)
-          @source_index.method_definitions.find do |method|
-            method.owner == owner && method.name == name.to_sym && !method.singleton
-          end || method_at(source_location, name: name, singleton: false)
+          method_at(source_location, name: name, singleton: false) ||
+            @source_index.method_definitions.reverse_each.find do |method|
+              method.owner == owner && method.name == name.to_sym && !method.singleton
+            end
         end
 
         def find_singleton_method(owner, name, source_location: nil)
-          @source_index.method_definitions.find do |method|
-            method.owner == owner && method.name == name.to_sym && method.singleton
-          end || method_at(source_location, name: name, singleton: true)
+          method_at(source_location, name: name, singleton: true) ||
+            @source_index.method_definitions.reverse_each.find do |method|
+              method.owner == owner && method.name == name.to_sym && method.singleton
+            end
         end
 
         def method_target(field)

@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require "rubygems/version"
+
 module GraphQL
   module Doctor
     module Runtime
       class Reflector
+        OWNER_PREPARE_VERSION = Gem::Version.new("2.1.8")
+
         def initialize(schema, source_index: nil, abstract_classes: [])
           @schema = schema
           @source_index = source_index
@@ -64,11 +68,14 @@ module GraphQL
             "resolver_source_location" => method_source_location(resolver_owner, resolver_method),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
+            "callback_source_locations" => callback_source_locations(field.resolver),
             "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field) }
           }
         end
 
         def reflect_argument(argument, field)
+          prepare = prepare_value(argument.prepare)
+          method, dispatch = prepare_method(prepare, field)
           {
             "graphql_name" => argument.graphql_name,
             "keyword" => argument.keyword.to_s,
@@ -79,22 +86,47 @@ module GraphQL
             "default_value" => argument.default_value? ? argument.default_value : nil,
             "loads" => constant_name(argument.loads),
             "as" => member_value(argument, :as)&.to_s,
-            "prepare" => prepare_value(argument.prepare),
-            "prepare_source_location" => prepare_source_location(argument.prepare, field)
+            "prepare" => prepare,
+            "prepare_source_location" => method&.source_location,
+            "prepare_method_valid" => method && prepare_method_valid?(method, dispatch == "resolver" ? 2 : 1),
+            "prepare_method_dispatch" => dispatch
           }
         end
 
-        def prepare_source_location(prepare, field)
-          return unless prepare.is_a?(String) || prepare.is_a?(Symbol)
+        def prepare_method(prepare, field)
+          return [nil, nil] unless prepare
 
-          method = if field.resolver
-                     field.resolver.public_method(prepare)
-                   else
-                     field.owner.public_instance_method(prepare)
-                   end
-          method.source_location
+          object_method = public_instance_method(field.owner, prepare)
+          return [object_method, "object"] if object_method
+          return [nil, nil] unless field.resolver && Gem::Version.new(GraphQL::VERSION) >= OWNER_PREPARE_VERSION
+
+          [field.resolver.public_method(prepare), "resolver"]
+        rescue NameError
+          [nil, nil]
+        end
+
+        def public_instance_method(owner, name)
+          owner.public_instance_method(name)
         rescue NameError
           nil
+        end
+
+        def prepare_method_valid?(method, positional_count)
+          parameters = method.parameters
+          required = parameters.count { |kind, _name| kind == :req }
+          optional = parameters.count { |kind, _name| kind == :opt }
+          accepts_rest = parameters.any? { |kind, _name| kind == :rest }
+          required_keywords = parameters.any? { |kind, _name| kind == :keyreq }
+          maximum_valid = accepts_rest || positional_count <= required + optional
+          !required_keywords && required <= positional_count && maximum_valid
+        end
+
+        def callback_source_locations(resolver)
+          return {} unless resolver
+
+          %i[ready? authorized?].to_h do |name|
+            [name.to_s, method_source_location(resolver, name)]
+          end
         end
 
         def field_arguments(field)

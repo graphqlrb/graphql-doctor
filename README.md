@@ -12,7 +12,7 @@ group :development, :test do
 end
 ```
 
-The gem supports Ruby 3.1+ and GraphQL-Ruby 2.0+. Its only runtime dependency is Prism.
+The gem supports Ruby 3.1+ and GraphQL-Ruby 2.0+. GraphQL-Ruby 2.0.0 itself cannot build interface schemas on Ruby 3.4, so use 2.0.32 or newer for that combination. The gem's only runtime dependency is Prism.
 
 ## Configuration
 
