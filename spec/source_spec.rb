@@ -165,6 +165,21 @@ RSpec.describe GraphQL::Doctor::Source do
       File.write(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).first, "not json")
 
       expect(loader.load.to_h).to eq(expected)
+
+      File.write(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).first, "{}")
+      expect(loader.load.to_h).to eq(expected)
+    end
+  end
+
+  it "still parses when the cache directory cannot be created" do
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), "class Query\n field :hello, String\nend\n")
+      File.write(File.join(directory, ".graphql-doctor"), "not a directory")
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+
+      index = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true).load
+
+      expect(index.fields.map(&:ruby_name)).to eq([:hello])
     end
   end
 

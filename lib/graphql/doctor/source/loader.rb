@@ -104,13 +104,13 @@ module GraphQL
         end
 
         def parse(path)
-          return @cache.fetch(path, config_digest: @config_digest) { parse_uncached(path) } if @cache
+          return @cache.fetch(path, config_digest: @config_digest) { |source| parse_uncached(path, source) } if @cache
 
           parse_uncached(path)
         end
 
-        def parse_uncached(path)
-          source = File.binread(path)
+        def parse_uncached(path, source = nil)
+          source ||= File.binread(path)
           result = Prism.parse(source)
           relative_path = path.delete_prefix("#{@root}/")
           return parse_failure(relative_path, result) if result.failure?

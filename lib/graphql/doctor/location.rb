@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "prism"
+
 module GraphQL
   module Doctor
     Location = Struct.new(
@@ -32,20 +34,18 @@ module GraphQL
       end
 
       def start_code_units_column(encoding = Encoding::UTF_16LE)
-        code_units_column(start_offset, start_column, encoding)
+        code_units_columns(encoding).first
       end
 
       def end_code_units_column(encoding = Encoding::UTF_16LE)
-        code_units_column(end_offset, end_column, encoding)
+        code_units_columns(encoding).last
       end
 
-      private
-
-      def code_units_column(offset, fallback, encoding)
-        prefix = File.binread(path, offset).split("\n", -1).last
-        prefix.force_encoding(Encoding::UTF_8).encode(encoding).bytesize / "a".encode(encoding).bytesize
-      rescue SystemCallError, EncodingError
-        fallback
+      def code_units_columns(encoding = Encoding::UTF_16LE, source: nil)
+        source ||= Prism.parse(File.binread(path)).source
+        [source.code_units_column(start_offset, encoding), source.code_units_column(end_offset, encoding)]
+      rescue SystemCallError, EncodingError, RuntimeError
+        [start_column, end_column]
       end
     end
   end

@@ -11,6 +11,7 @@ module GraphQL
 
         def initialize(io:, **)
           @io = io
+          @sources = {}
         end
 
         def report(diagnostics)
@@ -44,6 +45,7 @@ module GraphQL
 
         def result(diagnostic)
           location = diagnostic.location
+          start_column, end_column = code_units_columns(location)
           {
             "ruleId" => diagnostic.code,
             "level" => {"error" => "error", "warning" => "warning", "info" => "note"}.fetch(diagnostic.severity),
@@ -53,9 +55,9 @@ module GraphQL
                 "artifactLocation" => {"uri" => location.path},
                 "region" => {
                   "startLine" => location.start_line,
-                  "startColumn" => location.start_code_units_column(Encoding::UTF_32LE) + 1,
+                  "startColumn" => start_column + 1,
                   "endLine" => location.end_line,
-                  "endColumn" => location.end_code_units_column(Encoding::UTF_32LE) + 1
+                  "endColumn" => end_column + 1
                 }
               }
             }],
@@ -66,6 +68,13 @@ module GraphQL
         def fingerprint(diagnostic)
           value = diagnostic.fingerprint || [diagnostic.code, diagnostic.location.path, diagnostic.message].join(":")
           Digest::SHA256.hexdigest(value)
+        end
+
+        def code_units_columns(location)
+          source = @sources[location.path] ||= Prism.parse(File.binread(location.path)).source
+          location.code_units_columns(Encoding::UTF_32LE, source: source)
+        rescue SystemCallError
+          [location.start_column, location.end_column]
         end
       end
     end

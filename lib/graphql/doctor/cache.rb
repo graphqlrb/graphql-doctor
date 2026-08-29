@@ -15,8 +15,14 @@ module GraphQL
       end
 
       def fetch(path, config_digest: "")
+        begin
+          source = File.binread(path)
+        rescue SystemCallError
+          return yield
+        end
+
         key = Digest::SHA256.hexdigest(
-          [File.expand_path(path), File.binread(path), VERSION, FORMAT_VERSION, config_digest].join("\0")
+          [File.expand_path(path), source, VERSION, FORMAT_VERSION, config_digest].join("\0")
         )
         cache_path = File.join(@directory, "#{key}.json")
         if File.file?(cache_path)
@@ -27,9 +33,13 @@ module GraphQL
           end
         end
 
-        value = yield
-        FileUtils.mkdir_p(@directory)
-        File.write(cache_path, JSON.generate(value.to_h))
+        value = yield(source)
+        begin
+          FileUtils.mkdir_p(@directory)
+          File.write(cache_path, JSON.generate(value.to_h))
+        rescue SystemCallError
+          nil
+        end
         value
       end
     end

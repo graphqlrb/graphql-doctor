@@ -3,7 +3,10 @@
 module GraphQL
   module Doctor
     module Suppression
-      PATTERN = /graphql-doctor:disable(?<file>-file)?\s+(?<codes>GQLD\d+(?:[\s,]+GQLD\d+)*)\s*(?<reason>.*)/
+      PATTERN = Regexp.new(
+        "\\A#\\s*graphql-doctor:disable(?<file>-file)?\\s+(?<codes>GQLD\\d+(?:[\\s,]+GQLD\\d+)*)" \
+        "(?:\\s*(?:--|:)\\s*(?<reason>\\S.*))?\\s*\\z"
+      )
 
       module_function
 
@@ -21,7 +24,8 @@ module GraphQL
       def rule(comment, require_reason)
         match = PATTERN.match(comment.text)
         return unless match
-        return if require_reason && match[:reason].sub(/\A\s*(?:--|:)\s*/, "").empty?
+        return if match[:file] && comment.location.start_line != 1
+        return if require_reason && match[:reason].to_s.empty?
 
         {
           file: !match[:file].nil?,

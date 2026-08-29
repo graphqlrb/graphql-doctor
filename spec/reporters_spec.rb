@@ -62,6 +62,31 @@ RSpec.describe GraphQL::Doctor::Reporters do
     end
   end
 
+  it "emits code point columns for non-UTF-8 Ruby source" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "shift_jis.rb")
+      header = "# encoding: Shift_JIS\n".b
+      line = "名前value\n".encode(Encoding::SHIFT_JIS)
+      File.binwrite(path, header + line)
+      unicode_location = GraphQL::Doctor::Location.new(
+        path: path, start_line: 2, end_line: 2,
+        start_column: 4, end_column: 9,
+        start_offset: header.bytesize + 4, end_offset: header.bytesize + 9
+      )
+      item = GraphQL::Doctor::Diagnostic.new(
+        code: diagnostic.code, severity: diagnostic.severity, message: diagnostic.message,
+        location: unicode_location, fingerprint: diagnostic.fingerprint
+      )
+      io = StringIO.new
+
+      described_class::Sarif.new(io: io).report([item])
+      region = JSON.parse(io.string).dig(
+        "runs", 0, "results", 0, "locations", 0, "physicalLocation", "region"
+      )
+      expect(region).to include("startColumn" => 3, "endColumn" => 8)
+    end
+  end
+
   it "writes GitHub Actions annotations" do
     io = StringIO.new
     described_class::Github.new(io: io).report([diagnostic])
@@ -124,5 +149,17 @@ RSpec.describe GraphQL::Doctor::Suppression do
 
     expect(described_class.filter([diagnostic], [comment], require_reason: true)).to eq([diagnostic])
     expect(described_class.filter([diagnostic], [reasoned], require_reason: true)).to be_empty
+  end
+
+  it "ignores malformed and misplaced suppression directives" do
+    comments = [
+      "# prefix graphql-doctor:disable GQLD301",
+      "# graphql-doctor:disable GQLD301suffix",
+      "# graphql-doctor:disable-file GQLD301"
+    ].map do |text|
+      GraphQL::Doctor::IR::SourceComment.new(text: text, location: location)
+    end
+
+    expect(described_class.filter([diagnostic], comments)).to eq([diagnostic])
   end
 end

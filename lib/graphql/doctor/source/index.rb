@@ -35,6 +35,8 @@ module GraphQL
         end
 
         def self.from_h(hash)
+          raise ArgumentError, "Invalid source index" unless serialized_index?(hash)
+
           values = hash.transform_keys(&:to_sym)
           new(
             types: Array(values[:types]).map { |value| record(IR::TypeDefinition, value, :location) },
@@ -52,6 +54,13 @@ module GraphQL
 
         class << self
           private
+
+          def serialized_index?(hash)
+            hash.is_a?(Hash) && INDEX_COLLECTIONS.all? do |name|
+              key = hash.key?(name) ? name : name.to_s
+              hash.key?(key) && hash[key].is_a?(Array)
+            end
+          end
 
           def field(value)
             values = symbolize(value)
