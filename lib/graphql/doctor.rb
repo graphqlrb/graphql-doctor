@@ -12,6 +12,8 @@ require_relative "doctor/runtime/schema_loader"
 require_relative "doctor/runtime/reflector"
 require_relative "doctor/runtime/dump"
 require_relative "doctor/correlation/correlator"
+require_relative "doctor/checks/engine"
+require_relative "doctor/runner"
 
 module GraphQL
   module Doctor

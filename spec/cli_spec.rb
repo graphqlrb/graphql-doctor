@@ -36,4 +36,16 @@ RSpec.describe GraphQL::Doctor::CLI do
     expect(status).to eq(0)
     expect(out.string).to include("Mapped fields: 3/3 (100.0%)")
   end
+
+  it "checks a valid schema without diagnostics" do
+    root = File.expand_path("fixtures/dummy_app", __dir__)
+    out = StringIO.new
+    status = nil
+    Dir.chdir(root) do
+      status = described_class.start(["check", "--config", "graphql-doctor.yml"], out: out, err: StringIO.new)
+    end
+
+    expect(status).to eq(0)
+    expect(out.string).to eq("")
+  end
 end

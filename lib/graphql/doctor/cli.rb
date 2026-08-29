@@ -39,6 +39,7 @@ module GraphQL
         case command
         when "version", "--version", "-v" then @out.puts(VERSION)
         when "help", "--help", "-h" then @out.puts(HELP)
+        when "check" then check
         when "dump-schema" then dump_schema
         when "coverage" then coverage
         else
@@ -52,6 +53,34 @@ module GraphQL
       end
 
       private
+
+      def check
+        values = options
+        return 0 unless values
+
+        config = Config.load(values[:config])
+        result = Runner.new(
+          config: config,
+          cache: values[:cache],
+          jobs: values[:jobs],
+          boot: values[:boot],
+          schema_dump: values[:schema_dump]
+        ).check(@argv)
+        diagnostics = result.diagnostics
+        diagnostics = diagnostics.select { |diagnostic| values[:only].include?(diagnostic.code) } if values[:only]
+        diagnostics.sort_by! do |diagnostic|
+          [diagnostic.location.path, diagnostic.location.start_line, diagnostic.location.start_column, diagnostic.code]
+        end
+        Reporters::Text.new(io: output_io(values[:out]), color: values[:color]).report(diagnostics)
+        @err.puts("Runtime checks skipped: --no-boot") unless values[:boot] || values[:schema_dump]
+        return 2 if result.runtime_error
+
+        threshold = SEVERITY_RANK.fetch(values[:fail_level]) { raise Error, "Invalid fail level" }
+        diagnostics.any? { |diagnostic| SEVERITY_RANK.fetch(diagnostic.severity) >= threshold } ? 1 : 0
+      ensure
+        @output_file&.close
+        @output_file = nil
+      end
 
       def options
         values = {
@@ -126,6 +155,12 @@ module GraphQL
         return yield(@out) unless path
 
         File.open(path, "w", &)
+      end
+
+      def output_io(path)
+        return @out unless path
+
+        @output_file = File.open(path, "w")
       end
     end
   end

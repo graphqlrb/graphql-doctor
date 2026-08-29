@@ -1,0 +1,64 @@
+# frozen_string_literal: true
+
+require_relative "base"
+
+module GraphQL
+  module Doctor
+    module Checks
+      class ResolverMethodPresence < Base
+        def call(field)
+          return [] unless field.status == :matched && field.source.confidence != :dynamic
+          return [] if field.runtime["hash_key"] || field.runtime["dig_keys"]
+
+          owner, name, method = method_target(field)
+          return visibility_diagnostic(field, method) if method
+          return [] if experimental_method?(owner)
+          return [] if @config["allow_underlying_object"].include?(field.source.owner)
+
+          [missing_diagnostic(field, owner, name)].compact
+        end
+
+        private
+
+        def visibility_diagnostic(field, method)
+          return [] if method.visibility == :public
+
+          [diagnostic(
+            "GQLD204",
+            "Resolver method `#{method.owner}##{method.name}` is #{method.visibility}",
+            method.location,
+            fingerprint: fingerprint(field, "GQLD204")
+          )].compact
+        end
+
+        def missing_diagnostic(field, owner, name)
+          options = field.source.options
+          if options[:resolver_method]
+            code = "GQLD202"
+            message = "Explicit resolver method `#{owner}##{name}` does not exist"
+          elsif options[:method]
+            code = "GQLD203"
+            message = "Explicit field method `#{owner}##{name}` does not exist"
+          elsif field.runtime["resolver_class"]
+            code = "GQLD202"
+            message = "Resolver method `#{owner}##{name}` does not exist"
+          else
+            code = "GQLD201"
+            message = "Resolver method `#{owner}##{name}` was not found; the underlying object may provide it"
+          end
+          diagnostic(code, message, field.source.definition_location, fingerprint: fingerprint(field, code))
+        end
+
+        def fingerprint(field, code)
+          [field.source.owner, field.source.graphql_name, code].join(":")
+        end
+
+        def experimental_method?(owner)
+          return false unless @config["experimental"].fetch("new_execution_api", false)
+
+          %i[resolve_static resolve_batch resolve_each].any? { |name| find_method(owner, name) }
+        end
+      end
+    end
+  end
+end

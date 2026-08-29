@@ -1,0 +1,72 @@
+# frozen_string_literal: true
+
+require_relative "argument_keyword_match"
+require_relative "resolver_method_presence"
+
+module GraphQL
+  module Doctor
+    module Checks
+      class Engine
+        def initialize(source_index, runtime_ir, correlation, config)
+          @source_index = source_index
+          @runtime_ir = runtime_ir
+          @correlation = correlation
+          @config = config
+        end
+
+        def call
+          checks = [
+            ResolverMethodPresence.new(@source_index, @config),
+            ArgumentKeywordMatch.new(@source_index, @config)
+          ]
+          diagnostics = @correlation.matched.flat_map do |field|
+            checks.flat_map { |check| check.call(field) }
+          end
+          diagnostics.concat(source_only_diagnostics)
+          diagnostics.concat(dynamic_diagnostics)
+          diagnostics.concat(orphan_diagnostics)
+          diagnostics.compact
+        end
+
+        private
+
+        def source_only_diagnostics
+          return [] unless @config.check_enabled?("GQLD102")
+
+          @correlation.source_only.filter_map do |field|
+            diagnostic("GQLD102", "Source field is absent from the runtime schema", field.source.definition_location)
+          end
+        end
+
+        def dynamic_diagnostics
+          return [] unless @config.check_enabled?("GQLD103")
+
+          @source_index.dynamics.filter_map do |definition|
+            diagnostic("GQLD103", "Dynamic #{definition.kind} definition could not be analyzed", definition.location)
+          end
+        end
+
+        def orphan_diagnostics
+          @runtime_ir.fetch("orphan_members", []).filter_map do |name|
+            type = @source_index.types.find { |definition| definition.owner == name }
+            next unless type
+
+            diagnostic("GQLD401", "Resolver or mutation `#{name}` is not registered in the schema", type.location)
+          end
+        end
+
+        def diagnostic(code, message, location)
+          return unless @config.check_enabled?(code)
+
+          Diagnostic.new(
+            code: code,
+            severity: @config.severity_for(code, SEVERITIES.fetch(code)),
+            message: message,
+            location: location,
+            fingerprint: [location.path, location.start_line, code].join(":")
+          )
+        end
+      end
+    end
+  end
+end

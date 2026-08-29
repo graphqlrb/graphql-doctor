@@ -1,0 +1,228 @@
+# frozen_string_literal: true
+
+require_relative "base"
+
+module GraphQL
+  module Doctor
+    module Checks
+      class ArgumentKeywordMatch < Base
+        def call(field)
+          return [] unless field.status == :matched && field.source.confidence != :dynamic
+
+          owner, _name, method = method_target(field)
+          diagnostics = experimental_diagnostics(field, owner)
+          return diagnostics unless method && !method.dynamic
+
+          expected = expected_keywords(field)
+          diagnostics.concat(argument_diagnostics(field, method, expected))
+          diagnostics.concat(extra_diagnostics(field, method, expected[:extras]))
+          diagnostics.concat(prepare_diagnostics(field, owner))
+          diagnostics.concat(callback_diagnostics(field, owner, expected))
+          diagnostics.compact
+        end
+
+        private
+
+        def expected_keywords(field)
+          always = []
+          maybe = []
+          field.runtime.fetch("arguments", []).each do |argument|
+            source = source_argument(field, argument)
+            present = argument["non_null"] || argument["has_default"] || source&.required == :nullable
+            (present ? always : maybe) << argument["keyword"].to_sym
+          end
+          {always: always, maybe: maybe, extras: field.runtime.fetch("extras", []).map(&:to_sym)}
+        end
+
+        def argument_diagnostics(field, method, expected)
+          accepted = method.required_keywords + method.optional_keywords
+          expected_arguments = expected[:always] + expected[:maybe]
+          diagnostics = []
+          unless method.accepts_keyword_rest
+            (expected_arguments - accepted).each do |keyword|
+              diagnostics << missing_keyword(field, method, keyword)
+            end
+            (method.required_keywords - expected_arguments - expected[:extras]).each do |keyword|
+              diagnostics << unexpected_required(field, keyword, expected_arguments)
+            end
+            if @config.check_enabled?("GQLD305")
+              (method.optional_keywords - expected_arguments - expected[:extras]).each do |keyword|
+                diagnostics << unexpected_optional(field, method, keyword)
+              end
+            end
+          end
+          (expected[:maybe] & method.required_keywords).each do |keyword|
+            diagnostics << required_optional(field, method, keyword)
+          end
+          diagnostics
+        end
+
+        def extra_diagnostics(field, method, extras)
+          return [] if method.accepts_keyword_rest
+
+          accepted = method.required_keywords + method.optional_keywords
+          (extras - accepted).filter_map do |extra|
+            diagnostic(
+              "GQLD306",
+              "GraphQL extra `#{extra}:` is not accepted by `##{method.name}`",
+              field.source.definition_location,
+              fingerprint: fingerprint(field, "GQLD306", extra)
+            )
+          end
+        end
+
+        def prepare_diagnostics(field, owner)
+          field.runtime.fetch("arguments", []).filter_map do |argument|
+            name = argument["prepare"]
+            next unless name
+
+            method = find_method(owner, name)
+            next if method && (1..2).cover?(method.positionals.length)
+
+            source = source_argument(field, argument)
+            diagnostic(
+              "GQLD205",
+              "Prepare method `#{owner}##{name}` must exist and accept one value plus optional context",
+              source&.definition_location || field.source.definition_location,
+              fingerprint: fingerprint(field, "GQLD205", name)
+            )
+          end
+        end
+
+        def callback_diagnostics(field, owner, expected)
+          %i[ready? authorized?].filter_map do |name|
+            method = find_method(owner, name)
+            next unless method && !method.dynamic
+
+            accepted = method.required_keywords + method.optional_keywords
+            missing = expected[:always] + expected[:maybe] - accepted
+            invalid_optional = expected[:maybe] & method.required_keywords
+            next if method.accepts_keyword_rest && invalid_optional.empty?
+            next if missing.empty? && invalid_optional.empty?
+
+            diagnostic(
+              "GQLD307",
+              "Callback `#{owner}##{name}` has an incompatible GraphQL argument signature",
+              method.location,
+              fingerprint: fingerprint(field, "GQLD307", name)
+            )
+          end
+        end
+
+        def experimental_diagnostics(field, owner)
+          return [] unless @config["experimental"].fetch("new_execution_api", false)
+
+          signatures = {
+            resolve_static: [:context],
+            resolve_batch: %i[objects context],
+            resolve_each: %i[object context]
+          }
+          signatures.filter_map do |name, required|
+            method = find_method(owner, name)
+            next unless method
+            next if method.required_keywords.sort == required.sort && method.accepts_keyword_rest
+
+            keywords = required.map { |key| "#{key}:" }.join(", ")
+            diagnostic(
+              "GQLD307",
+              "Experimental callback `#{owner}##{name}` must require #{keywords} and accept `**arguments`",
+              method.location,
+              fingerprint: fingerprint(field, "GQLD307", name)
+            )
+          end
+        end
+
+        def missing_keyword(field, method, keyword)
+          source = runtime_argument_source(field, keyword)
+          accepted = method.required_keywords + method.optional_keywords
+          suggestion = if source&.loads && accepted.include?(source.ruby_name)
+                         source.ruby_name
+                       else
+                         nearest(accepted, keyword)
+                       end
+          message = "GraphQL keyword `#{keyword}:` is not accepted by `##{method.name}`"
+          if source&.loads
+            message = "GraphQL argument `#{source.graphql_name}` is passed to Ruby as `#{keyword}:` after `loads:`"
+          end
+          suggestion_message = "Did you mean `#{keyword}:` instead of `#{suggestion}:`?" if suggestion
+          diagnostic(
+            "GQLD301",
+            message,
+            source&.definition_location || field.source.definition_location,
+            suggestions: suggestion_message ? [Suggestion.new(message: suggestion_message)] : [],
+            fingerprint: fingerprint(field, "GQLD301", keyword)
+          )
+        end
+
+        def unexpected_required(field, keyword, expected)
+          method = method_target(field).last
+          suggestion = nearest(expected, keyword)
+          source_argument = field.source.arguments.find { |argument| argument.ruby_name == keyword }
+          loads_note = source_argument&.loads ? " (after `loads:` conversion)" : ""
+          diagnostic(
+            "GQLD302",
+            "Required Ruby keyword `#{keyword}:` has no GraphQL argument#{loads_note}",
+            method.parameter_locations.fetch(keyword, method.location),
+            suggestions: suggestion ? [Suggestion.new(message: "Did you mean `#{suggestion}:`?")] : [],
+            fingerprint: fingerprint(field, "GQLD302", keyword)
+          )
+        end
+
+        def required_optional(field, method, keyword)
+          suggestion = "Use `#{keyword}: nil`, add a GraphQL default, or accept `**arguments`."
+          diagnostic(
+            "GQLD303",
+            "GraphQL keyword `#{keyword}:` may be omitted but `##{method.name}` requires it",
+            method.parameter_locations.fetch(keyword, method.location),
+            suggestions: [Suggestion.new(message: suggestion)],
+            fingerprint: fingerprint(field, "GQLD303", keyword)
+          )
+        end
+
+        def unexpected_optional(field, method, keyword)
+          diagnostic(
+            "GQLD305",
+            "Optional Ruby keyword `#{keyword}:` has no known GraphQL argument",
+            method.parameter_locations.fetch(keyword, method.location),
+            fingerprint: fingerprint(field, "GQLD305", keyword)
+          )
+        end
+
+        def source_argument(field, runtime_argument)
+          field.source.arguments.find do |argument|
+            argument.graphql_name == runtime_argument["graphql_name"] ||
+              argument.ruby_name.to_s == runtime_argument["keyword"]
+          end
+        end
+
+        def runtime_argument_source(field, keyword)
+          runtime = field.runtime.fetch("arguments", []).find { |argument| argument["keyword"] == keyword.to_s }
+          runtime && source_argument(field, runtime)
+        end
+
+        def nearest(candidates, keyword)
+          candidates.min_by { |candidate| levenshtein(candidate.to_s, keyword.to_s) }.then do |candidate|
+            candidate if candidate && levenshtein(candidate.to_s, keyword.to_s) <= 2
+          end
+        end
+
+        def levenshtein(left, right)
+          row = (0..right.length).to_a
+          left.each_char.with_index(1) do |left_char, index|
+            previous = row
+            row = [index]
+            right.each_char.with_index(1) do |right_char, other_index|
+              row << [row[-1] + 1, previous[other_index] + 1,
+                      previous[other_index - 1] + (left_char == right_char ? 0 : 1)].min
+            end
+          end
+          row.last
+        end
+
+        def fingerprint(field, code, detail)
+          [field.source.owner, field.source.graphql_name, code, detail].join(":")
+        end
+      end
+    end
+  end
+end

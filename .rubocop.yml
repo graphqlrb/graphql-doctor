@@ -21,7 +21,7 @@ Layout/SpaceInsideHashLiteralBraces:
   EnforcedStyle: no_space
 
 Metrics/AbcSize:
-  Max: 40
+  Max: 45
 
 Metrics/CyclomaticComplexity:
   Max: 12
@@ -34,3 +34,6 @@ Metrics/ClassLength:
 
 Metrics/PerceivedComplexity:
   Max: 15
+
+Metrics/ParameterLists:
+  Max: 8

@@ -2,3 +2,5 @@ schema: DummySchema
 require: schema.rb
 include:
   - "*.rb"
+allow_underlying_object:
+  - Types::UserType
