@@ -51,7 +51,7 @@ module GraphQL
           return 2
         end
         0
-      rescue Error, OptionParser::ParseError => e
+      rescue Error, OptionParser::ParseError, SystemCallError => e
         @err.puts(e.message)
         2
       end
@@ -110,6 +110,9 @@ module GraphQL
           end
         end
         catch(:help) { parser.parse!(@argv) } || (return nil)
+        unknown = Array(values[:only]) - Config::CHECK_CODES
+        raise Error, "Unknown diagnostic code(s): #{unknown.join(', ')}" unless unknown.empty?
+
         values
       end
 

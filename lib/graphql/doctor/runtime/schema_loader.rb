@@ -15,7 +15,7 @@ module GraphQL
           name.split("::").reject(&:empty?).reduce(Object) do |namespace, constant|
             namespace.const_get(constant, false)
           end
-        rescue StandardError, LoadError => e
+        rescue StandardError, LoadError, SyntaxError => e
           raise Error, "GQLD101: Failed to boot schema: #{e.message}"
         end
       end

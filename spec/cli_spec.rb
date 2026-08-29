@@ -88,4 +88,23 @@ RSpec.describe GraphQL::Doctor::CLI do
       expect(error.string).to include("Unknown configuration key")
     end
   end
+
+  it "rejects unknown diagnostic codes in --only" do
+    error = StringIO.new
+    status = described_class.start(["check", "--only", "GQLD999"], out: StringIO.new, err: error)
+
+    expect(status).to eq(2)
+    expect(error.string).to include("Unknown diagnostic code")
+  end
+
+  it "returns exit code 2 when an output path cannot be opened" do
+    error = StringIO.new
+    status = described_class.start(
+      ["check", "--no-boot", "--out", "/missing/graphql-doctor/output.txt"],
+      out: StringIO.new, err: error
+    )
+
+    expect(status).to eq(2)
+    expect(error.string).not_to be_empty
+  end
 end

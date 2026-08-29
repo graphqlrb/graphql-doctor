@@ -23,10 +23,10 @@ module GraphQL
         private
 
         def reflected_types
-          @schema.types.values.filter_map do |type|
-            next unless type.respond_to?(:fields) && type.name && !type.graphql_name.start_with?("__")
+          @reflected_types ||= @schema.types.values.filter_map do |type|
+            next unless reflectable_type?(type)
 
-            fields = type.fields.values.filter_map do |field|
+            fields = (type.respond_to?(:fields) ? type.fields.values : []).filter_map do |field|
               reflect_field(field) if field.owner == type
             end
             next if fields.empty? && built_in?(type)
@@ -36,7 +36,7 @@ module GraphQL
               "kind" => type_kind(type),
               "ruby_class" => type.name,
               "interfaces" => type.respond_to?(:interfaces) ? type.interfaces.map(&:name) : [],
-              "source_location" => Object.const_source_location(type.name),
+              "source_location" => constant_source_location(type.name),
               "fields" => fields
             }
           end
@@ -48,13 +48,14 @@ module GraphQL
 
           resolver_owner = field.resolver || owner
           resolver_method = field.resolver ? field.resolver.resolve_method : field.resolver_method
+          source_options = source_field_options(owner.name, field.graphql_name)
           {
             "graphql_name" => field.graphql_name,
             "owner" => owner.name,
             "method_sym" => field.method_sym.to_s,
             "resolver_method" => resolver_method.to_s,
-            "hash_key" => configured_hash_key(field.hash_key),
-            "dig_keys" => field.dig_keys,
+            "hash_key" => configured_hash_key(field_value(field, :hash_key)) || source_options[:hash_key],
+            "dig_keys" => field_value(field, :dig_keys) || source_options[:dig],
             "resolver_class" => field.resolver&.name,
             "type" => field.type.to_type_signature,
             "extras" => field.extras.map(&:to_s),
@@ -95,19 +96,38 @@ module GraphQL
             type["fields"].filter_map { |field| field["resolver_class"] }
           end
           candidates = @source_index.types.filter_map do |definition|
-            next if @abstract_classes.include?(definition.owner)
+            next unless resolver_namespace?(definition.owner)
             next unless resolver_class?(definition.owner)
 
             definition.owner
           end
-          candidates.uniq - referenced.uniq
+          candidates = candidates.uniq
+          candidates.reject! { |name| abstract_with_subclass?(name, candidates) }
+          candidates - referenced.uniq
         end
 
         def resolver_class?(name)
-          constant = name.split("::").reduce(Object) { |namespace, part| namespace.const_get(part, false) }
+          constant = constantize(name)
           constant < GraphQL::Schema::Resolver || constant < GraphQL::Schema::Mutation
         rescue NameError
           false
+        end
+
+        def resolver_namespace?(name)
+          name.match?(/(?:\A|::)(?:Mutations|Resolvers)::/)
+        end
+
+        def abstract_with_subclass?(name, candidates)
+          return false unless @abstract_classes.include?(name)
+
+          parent = constantize(name)
+          candidates.any? { |candidate| candidate != name && constantize(candidate) < parent }
+        rescue NameError
+          false
+        end
+
+        def constantize(name)
+          name.split("::").reduce(Object) { |namespace, part| namespace.const_get(part, false) }
         end
 
         def method_source_location(owner, method_name)
@@ -118,6 +138,27 @@ module GraphQL
 
         def configured_hash_key(value)
           value if value.is_a?(String) || value.is_a?(Symbol)
+        end
+
+        def source_field_options(owner, graphql_name)
+          return {} unless @source_index
+
+          field = @source_index.fields.find do |definition|
+            definition.owner == owner && definition.graphql_name == graphql_name
+          end
+          field ? field.options : {}
+        end
+
+        def field_value(field, name)
+          return field.public_send(name) if field.respond_to?(name)
+
+          field.instance_variable_get("@#{name}")
+        end
+
+        def constant_source_location(name)
+          Object.const_source_location(name)
+        rescue NameError
+          nil
         end
 
         def constant_name(value)
@@ -136,6 +177,14 @@ module GraphQL
           type.kind.name
         rescue NoMethodError
           type.class.name.split("::").last.upcase
+        end
+
+        def supported_type?(type)
+          %w[OBJECT INTERFACE INPUT_OBJECT UNION ENUM].include?(type_kind(type))
+        end
+
+        def reflectable_type?(type)
+          type.name && supported_type?(type) && !type.graphql_name.start_with?("__")
         end
       end
     end

@@ -9,9 +9,11 @@ module GraphQL
         def call(field)
           return [] unless field.status == :matched && field.source.confidence != :dynamic
           return [] if field.runtime["hash_key"] || field.runtime["dig_keys"]
+          return [] if field.source.options[:hash_key] || field.source.options[:dig]
 
           owner, name, method = method_target(field)
           return visibility_diagnostic(field, method) if method
+          return [] if field.runtime["resolver_source_location"]
           return [] if experimental_method?(owner)
           return [] if @config["allow_underlying_object"].include?(field.source.owner)
 
@@ -36,9 +38,6 @@ module GraphQL
           if options[:resolver_method]
             code = "GQLD202"
             message = "Explicit resolver method `#{owner}##{name}` does not exist"
-          elsif options[:method]
-            code = "GQLD203"
-            message = "Explicit field method `#{owner}##{name}` does not exist"
           elsif field.runtime["resolver_class"]
             code = "GQLD202"
             message = "Resolver method `#{owner}##{name}` does not exist"

@@ -77,7 +77,7 @@ module GraphQL
             next unless name
 
             method = find_method(owner, name)
-            next if method && (1..2).cover?(method.positionals.length)
+            next if method && method.visibility == :public && (1..2).cover?(method.positionals.length)
 
             source = source_argument(field, argument)
             diagnostic(

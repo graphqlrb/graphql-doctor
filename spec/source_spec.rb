@@ -62,6 +62,22 @@ RSpec.describe GraphQL::Doctor::Source do
     expect(index.dynamics.map(&:reason)).to include(:conditional, :loop, :metaprogramming)
   end
 
+  it "treats arbitrary blocks and custom field macros as dynamic" do
+    index = parse(<<~RUBY)
+      class Types::QueryType
+        configure do
+          field :generated, String
+        end
+        money_field :price
+      end
+    RUBY
+
+    expect(index.fields.first.confidence).to eq(:dynamic)
+    expect(index.dynamics.map { |definition| [definition.kind, definition.reason] }).to include(
+      %i[field metaprogramming]
+    )
+  end
+
   it "reports parse errors without raising" do
     index = parse("class Broken\n")
     expect(index.diagnostics).not_to be_empty
@@ -76,6 +92,43 @@ RSpec.describe GraphQL::Doctor::Source do
       expect(loader.load.to_h).to eq(loader.load.to_h)
       expect(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).length).to eq(1)
     end
+  end
+
+  it "rebuilds a corrupt cache entry" do
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), "class Query\n field :hello, String\nend\n")
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      loader = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true)
+      expected = loader.load.to_h
+      File.write(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).first, "not json")
+
+      expect(loader.load.to_h).to eq(expected)
+    end
+  end
+
+  it "keeps paths distinct when cached files have identical content" do
+    Dir.mktmpdir do |directory|
+      source = "class Shared\n field :value, String\nend\n"
+      File.write(File.join(directory, "one.rb"), source)
+      File.write(File.join(directory, "two.rb"), source)
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      index = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true).load
+
+      expect(index.fields.map { |field| field.definition_location.path }).to contain_exactly("one.rb", "two.rb")
+    end
+  end
+
+  it "distinguishes rejected keywords and forwarded arguments" do
+    index = parse(<<~RUBY)
+      class Query
+        def reject_keywords(value, **nil); end
+        def forward(...); end
+      end
+    RUBY
+
+    rejected, forwarded = index.method_definitions
+    expect(rejected.to_h).to include(positionals: [:value], forbids_keywords: true, accepts_keyword_rest: false)
+    expect(forwarded.to_h).to include(dynamic: true, forbids_keywords: false, accepts_keyword_rest: false)
   end
 
   it "parses independent files in parallel" do

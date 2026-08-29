@@ -43,4 +43,26 @@ RSpec.describe GraphQL::Doctor do
       described_class::Config.new("experimental" => {"future" => true})
     end.to raise_error(described_class::Error, /Unknown experimental setting/)
   end
+
+  it "rejects invalid configuration value types" do
+    expect { described_class::Config.new([]) }.to raise_error(described_class::Error, /mapping/)
+    expect do
+      described_class::Config.new("include" => "app/graphql/**/*.rb")
+    end.to raise_error(described_class::Error, /array of strings/)
+    expect do
+      described_class::Config.new("checks" => {"GQLD301" => {"enabled" => "yes"}})
+    end.to raise_error(described_class::Error, /Invalid enabled value/)
+    expect do
+      described_class::Config.new("experimental" => {"new_execution_api" => "yes"})
+    end.to raise_error(described_class::Error, /Invalid experimental setting/)
+  end
+
+  it "keeps boot and parse failures as fixed execution errors" do
+    expect do
+      described_class::Config.new("checks" => {"GQLD101" => {"enabled" => false}})
+    end.to raise_error(described_class::Error, /cannot be configured/)
+    expect do
+      described_class::Config.new("checks" => {"GQLD104" => {"severity" => "warning"}})
+    end.to raise_error(described_class::Error, /cannot be configured/)
+  end
 end

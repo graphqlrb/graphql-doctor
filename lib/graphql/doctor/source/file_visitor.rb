@@ -52,7 +52,9 @@ module GraphQL
           when :argument then visit_argument(node)
           when :implements then visit_implements(node)
           when :include, :extend then record_dynamic(node, node.name)
-          else super
+          else
+            record_dynamic(node, :field) if node.name.to_s.end_with?("_field")
+            node.block ? with_dynamic(:metaprogramming) { super } : super
           end
         end
 

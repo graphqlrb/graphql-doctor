@@ -106,8 +106,32 @@ RSpec.describe GraphQL::Doctor::Checks do
                          ])
 
     expect(diagnostics(source, runtime_ir).map(&:code)).to contain_exactly(
-      "GQLD201", "GQLD202", "GQLD203", "GQLD204"
+      "GQLD201", "GQLD201", "GQLD202", "GQLD204"
     )
+  end
+
+  it "trusts a runtime-resolved inherited method missing from the source index" do
+    source = source_index("class Query\n field :inherited, String\nend\n")
+    runtime_field = field(owner: "Query", name: :inherited).merge(
+      "resolver_source_location" => ["base_query.rb", 1]
+    )
+
+    expect(diagnostics(source, runtime([runtime_field]))).to be_empty
+  end
+
+  it "does not require resolver methods for hash_key and dig fields" do
+    source = source_index(<<~RUBY)
+      class Query
+        field :keyed, String, hash_key: :name
+        field :nested, String, dig: [:account, :name]
+      end
+    RUBY
+    runtime_ir = runtime([
+                           field(owner: "Query", name: :keyed),
+                           field(owner: "Query", name: :nested)
+                         ])
+
+    expect(diagnostics(source, runtime_ir)).to be_empty
   end
 
   it "checks prepare methods, callbacks, and orphan resolvers" do
@@ -128,6 +152,26 @@ RSpec.describe GraphQL::Doctor::Checks do
     )
 
     expect(diagnostics(source, runtime_ir).map(&:code)).to contain_exactly("GQLD205", "GQLD307", "GQLD401")
+  end
+
+  it "rejects private prepare methods" do
+    source = source_index(<<~RUBY)
+      class Resolver
+        field :run, String do
+          argument :value, String
+        end
+        def run(value:); end
+        private def normalize(value); end
+      end
+    RUBY
+    runtime_ir = runtime([
+                           field(
+                             owner: "Resolver", name: :run,
+                             arguments: [argument(name: :value, prepare: "normalize")]
+                           )
+                         ])
+
+    expect(diagnostics(source, runtime_ir).map(&:code)).to eq(["GQLD205"])
   end
 
   it "validates the opt-in execution API without requiring a legacy resolver" do

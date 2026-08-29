@@ -3,6 +3,38 @@
 require "graphql"
 require "tmpdir"
 
+module ReflectorKindsFixture
+  class Choice < GraphQL::Schema::Enum
+    value "YES"
+  end
+
+  class Filter < GraphQL::Schema::InputObject
+    argument :term, String, required: false
+  end
+
+  class Item < GraphQL::Schema::Object
+    field :name, String
+  end
+
+  class Result < GraphQL::Schema::Union
+    possible_types Item
+  end
+
+  class Query < GraphQL::Schema::Object
+    field :choice, Choice
+    field :items, Result do
+      argument :filter, Filter, required: false
+    end
+
+    def choice = "YES"
+    def items(filter: nil) = {name: filter}
+  end
+
+  class Schema < GraphQL::Schema
+    query Query
+  end
+end
+
 RSpec.describe GraphQL::Doctor::Runtime do
   let(:fixture_root) { File.expand_path("fixtures/dummy_app", __dir__) }
   let(:config) do
@@ -30,12 +62,61 @@ RSpec.describe GraphQL::Doctor::Runtime do
     )
   end
 
+  it "reflects every supported non-scalar type kind" do
+    types = GraphQL::Doctor::Runtime::Reflector.new(ReflectorKindsFixture::Schema).call.fetch("types")
+    kinds = types.to_h { |type| [type["ruby_class"], type["kind"]] }
+
+    expect(kinds).to include(
+      "ReflectorKindsFixture::Query" => "OBJECT",
+      "ReflectorKindsFixture::Choice" => "ENUM",
+      "ReflectorKindsFixture::Filter" => "INPUT_OBJECT",
+      "ReflectorKindsFixture::Result" => "UNION"
+    )
+  end
+
+  it "only suppresses configured abstract resolvers when a subclass exists" do
+    base = stub_const("Resolvers::AuditBase", Class.new(GraphQL::Schema::Resolver))
+    stub_const("Resolvers::AuditChild", Class.new(base))
+    stub_const("AuditOutside", Class.new(GraphQL::Schema::Resolver))
+    types = %w[Resolvers::AuditBase Resolvers::AuditChild AuditOutside].map do |name|
+      GraphQL::Doctor::IR::TypeDefinition.new(owner: name)
+    end
+    source = GraphQL::Doctor::Source::Index.new(types: types)
+
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(
+      DummySchema, source_index: source, abstract_classes: ["Resolvers::AuditBase"]
+    ).call
+    expect(runtime["orphan_members"]).to eq(["Resolvers::AuditChild"])
+
+    source = GraphQL::Doctor::Source::Index.new(types: [types.first])
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(
+      DummySchema, source_index: source, abstract_classes: ["Resolvers::AuditBase"]
+    ).call
+    expect(runtime["orphan_members"]).to eq(["Resolvers::AuditBase"])
+  end
+
   it "round-trips versioned schema dumps" do
     runtime = GraphQL::Doctor::Runtime::Reflector.new(DummySchema).call
     Dir.mktmpdir do |directory|
       path = File.join(directory, "schema.json")
       File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(runtime, io) }
       expect(GraphQL::Doctor::Runtime::Dump.read(path)).to eq(runtime)
+    end
+  end
+
+  it "rejects malformed schema dumps" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.json")
+      File.write(path, "[]")
+      expect { GraphQL::Doctor::Runtime::Dump.read(path) }.to raise_error(GraphQL::Doctor::Error, /must be an object/)
+
+      File.write(path, JSON.generate("version" => 1, "types" => {}))
+      expect do
+        GraphQL::Doctor::Runtime::Dump.read(path)
+      end.to raise_error(GraphQL::Doctor::Error, /types must be an array/)
+
+      File.write(path, JSON.generate("version" => 1, "types" => [nil]))
+      expect { GraphQL::Doctor::Runtime::Dump.read(path) }.to raise_error(GraphQL::Doctor::Error, /type must/)
     end
   end
 
@@ -74,5 +155,16 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect do
       GraphQL::Doctor::Runtime::SchemaLoader.load(bad_config, root: fixture_root)
     end.to raise_error(GraphQL::Doctor::Error, /GQLD101.*MissingSchema/)
+  end
+
+  it "reports syntax errors while booting as GQLD101" do
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "broken.rb"), "class Broken\n")
+      bad_config = GraphQL::Doctor::Config.new("schema" => "Broken", "require" => "broken.rb")
+
+      expect do
+        GraphQL::Doctor::Runtime::SchemaLoader.load(bad_config, root: directory)
+      end.to raise_error(GraphQL::Doctor::Error, /GQLD101.*syntax error/i)
+    end
   end
 end
