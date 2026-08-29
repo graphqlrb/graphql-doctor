@@ -1,0 +1,4 @@
+schema: DummySchema
+require: schema.rb
+include:
+  - "*.rb"

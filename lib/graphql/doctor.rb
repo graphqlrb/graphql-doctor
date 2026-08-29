@@ -8,6 +8,10 @@ require_relative "doctor/config"
 require_relative "doctor/ir"
 require_relative "doctor/source/loader"
 require_relative "doctor/source/name_mangler"
+require_relative "doctor/runtime/schema_loader"
+require_relative "doctor/runtime/reflector"
+require_relative "doctor/runtime/dump"
+require_relative "doctor/correlation/correlator"
 
 module GraphQL
   module Doctor

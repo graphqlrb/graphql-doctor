@@ -1,0 +1,58 @@
+# frozen_string_literal: true
+
+module GraphQL
+  module Doctor
+    module Correlation
+      CorrelatedField = Struct.new(:source, :runtime, :status, keyword_init: true)
+
+      class Correlator
+        attr_reader :fields
+
+        def initialize(source_index, runtime_ir)
+          @source_index = source_index
+          @runtime_fields = runtime_ir.fetch("types", []).flat_map { |type| type.fetch("fields", []) }
+          @fields = correlate
+        end
+
+        def matched
+          fields.select { |field| field.status == :matched }
+        end
+
+        def runtime_only
+          fields.select { |field| field.status == :runtime_only }
+        end
+
+        def source_only
+          fields.select { |field| field.status == :source_only }
+        end
+
+        def mapped_field_ratio
+          denominator = matched.length + runtime_only.length
+          denominator.zero? ? 1.0 : matched.length.fdiv(denominator)
+        end
+
+        private
+
+        def correlate
+          remaining = @source_index.fields.dup
+          correlations = @runtime_fields.map do |runtime|
+            source = find_source(remaining, runtime)
+            remaining.delete(source) if source
+            CorrelatedField.new(source: source, runtime: runtime, status: source ? :matched : :runtime_only)
+          end
+          correlations + remaining.map do |source|
+            CorrelatedField.new(source: source, runtime: nil, status: :source_only)
+          end
+        end
+
+        def find_source(sources, runtime)
+          sources.find do |source|
+            source.owner == runtime["owner"] && source.ruby_name.to_s == runtime["method_sym"]
+          end || sources.find do |source|
+            source.owner == runtime["owner"] && source.graphql_name == runtime["graphql_name"]
+          end
+        end
+      end
+    end
+  end
+end

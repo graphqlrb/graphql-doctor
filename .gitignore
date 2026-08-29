@@ -1,4 +1,5 @@
 /.bundle/
+.graphql-doctor/
 /.idea/
 /.vscode/
 /.yardoc
