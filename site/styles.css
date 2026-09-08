@@ -1,0 +1,11 @@
+@import "tailwindcss" source("./public");
+
+@layer base {
+  :focus-visible {
+    @apply outline-2 outline-offset-4 outline-blue-700;
+  }
+
+  ::selection {
+    @apply bg-blue-100 text-slate-900;
+  }
+}

@@ -189,6 +189,8 @@ bundle install
 bundle exec rake test
 ```
 
+For the GitHub Pages landing page, see [site development and publishing](site/README.md).
+
 ## Contributing
 
 Bug reports and pull requests are welcome at https://github.com/ydah/graphql-doctor.
