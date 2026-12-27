@@ -527,6 +527,27 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end.to raise_error(GraphQL::Doctor::Error, /GQLD101.*not a GraphQL::Schema subclass/)
   end
 
+  it "reports definitions that GraphQL-Ruby rejects as GQLD101" do
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "rejected.rb"), <<~RUBY)
+        class RejectedQuery < GraphQL::Schema::Object
+          field :item, String
+        end
+        class RejectedQuery
+          field :item, Integer
+        end
+        class RejectedSchema < GraphQL::Schema
+          query RejectedQuery
+        end
+      RUBY
+      bad_config = GraphQL::Doctor::Config.new("schema" => "RejectedSchema", "require" => "rejected.rb")
+
+      result = GraphQL::Doctor::Runner.new(config: bad_config, root: directory, cache: false).check
+      expect(result.runtime_error).to be(true)
+      expect(result.diagnostics.map(&:message)).to contain_exactly(a_string_including("two visible definitions for `RejectedQuery.item`"))
+    end
+  end
+
   it "reports syntax errors while booting as GQLD101" do
     Dir.mktmpdir do |directory|
       File.write(File.join(directory, "broken.rb"), "class Broken\n")

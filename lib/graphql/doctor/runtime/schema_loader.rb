@@ -13,6 +13,8 @@ module GraphQL
           schema = resolve_schema(name)
           raise Error, "Configured schema `#{name}` is not a GraphQL::Schema subclass" unless graphql_schema?(schema)
 
+          # GraphQL-Ruby reads definitions lazily, so mistakes in them would surface later without a diagnostic.
+          schema.types.each_value { |type| type.fields.each_value(&:type) if type.respond_to?(:fields) }
           schema
         rescue StandardError, LoadError, SyntaxError => e
           raise Error, "GQLD101: Failed to boot schema: #{e.message}"
