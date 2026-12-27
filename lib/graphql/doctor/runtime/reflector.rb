@@ -127,8 +127,11 @@ module GraphQL
 
         # `Execution::Next` calls a method of the underlying object. It neither calls that of the type nor reads a Hash.
         def next_calls_object?(field)
-          field.respond_to?(:execution_mode) && field.execution_mode == :direct_send &&
-            @schema.respond_to?(:default_execution_next) && @schema.default_execution_next
+          field.respond_to?(:execution_mode) && field.execution_mode == :direct_send && next_by_default?
+        end
+
+        def next_by_default?
+          @schema.respond_to?(:default_execution_next) && @schema.default_execution_next
         end
 
         def ignored_by_next?(field, receiver)
@@ -170,8 +173,16 @@ module GraphQL
             "prepare" => prepare,
             "prepare_source_location" => method&.source_location,
             "prepare_method_valid" => method && prepare_method_valid?(method, dispatch == "resolver" ? 2 : 1),
-            "prepare_method_dispatch" => dispatch
+            "prepare_method_dispatch" => dispatch,
+            "ignored_by_next" => next_by_default? ? methods_ignored_by_next(argument, field) : []
           }
+        end
+
+        # `Execution::Next` prepares and loads arguments before there is an object or a resolver to call.
+        def methods_ignored_by_next(argument, field)
+          prepare = prepare_value(argument.prepare) unless relay_classic?(field.resolver)
+          load = instance_method(field.resolver, "load_#{argument.keyword}") if field.resolver
+          [prepare, (load.name.to_s if load && !built_in?(load.owner))].compact
         end
 
         def prepare_method(prepare, field, receiver)
@@ -267,13 +278,17 @@ module GraphQL
 
         def field_arguments(field)
           resolver = field.resolver
-          if defined?(GraphQL::Schema::RelayClassicMutation) && resolver && resolver < GraphQL::Schema::RelayClassicMutation
+          if relay_classic?(resolver)
             return resolver.all_argument_definitions.reject { |argument| argument.keyword == :client_mutation_id }
           end
 
           # GraphQL-Ruby removes them, like the extras that an extension adds, before it calls the resolver.
           connection = field.extensions.any?(GraphQL::Schema::Field::ConnectionExtension)
           field.arguments.values.reject { |argument| connection && CONNECTION_KEYWORDS.include?(argument.keyword) }
+        end
+
+        def relay_classic?(resolver)
+          defined?(GraphQL::Schema::RelayClassicMutation) && resolver && resolver < GraphQL::Schema::RelayClassicMutation
         end
 
         def custom_resolve?(extension)

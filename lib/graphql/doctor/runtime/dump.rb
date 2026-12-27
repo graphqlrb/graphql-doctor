@@ -99,6 +99,9 @@ module GraphQL
           return false unless optional_boolean?(argument, "prepare_method_valid")
           return false unless [nil, "object", "resolver"].include?(argument["prepare_method_dispatch"])
 
+          ignored = argument.fetch("ignored_by_next", [])
+          return false unless ignored.is_a?(Array) && ignored.all?(String)
+
           %w[non_null required has_default].all? do |key|
             !argument.key?(key) || argument[key] == true || argument[key] == false
           end

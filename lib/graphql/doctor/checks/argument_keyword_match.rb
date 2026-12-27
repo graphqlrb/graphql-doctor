@@ -11,7 +11,7 @@ module GraphQL
 
           owner, _name, method = method_target(field)
           expected = expected_keywords(field)
-          diagnostics = class_method_diagnostics(field, expected)
+          diagnostics = class_method_diagnostics(field, expected) + ignored_diagnostics(field)
           return diagnostics.compact unless method && !method.dynamic
 
           diagnostics.concat(argument_diagnostics(field, method, expected))
@@ -39,6 +39,21 @@ module GraphQL
             diagnostics << class_method_positionals(field, method)
           end
           diagnostics
+        end
+
+        def ignored_diagnostics(field)
+          field.runtime.fetch("arguments", []).flat_map do |argument|
+            argument.fetch("ignored_by_next", []).map do |name|
+              advice = name == argument["prepare"] ? "pass a proc to `prepare:`" : "load it in `object_from_id` or `resolve`"
+              diagnostic(
+                "GQLD205",
+                "`#{name}` is not called for `#{argument['graphql_name']}`, because `Execution::Next` is the default " \
+                "of the schema; #{advice}",
+                source_argument(field, argument)&.definition_location || field.source.definition_location,
+                fingerprint: [field.source.owner, field.source.graphql_name, "GQLD205", argument["keyword"], name].join(":")
+              )
+            end
+          end
         end
 
         def class_method_positionals(field, method)
@@ -110,7 +125,7 @@ module GraphQL
         def prepare_diagnostics(field)
           field.runtime.fetch("arguments", []).filter_map do |argument|
             name = argument["prepare"]
-            next unless name
+            next if name.nil? || argument.fetch("ignored_by_next", []).include?(name)
 
             owner, method, positional_count = prepare_target(field, argument, name)
             next if valid_prepare?(method, positional_count, argument)

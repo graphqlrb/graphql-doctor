@@ -25,7 +25,7 @@ module GraphQL
           diagnostics.concat(source_only_diagnostics)
           diagnostics.concat(dynamic_diagnostics)
           diagnostics.concat(orphan_diagnostics)
-          diagnostics.compact
+          diagnostics.compact.uniq
         end
 
         private

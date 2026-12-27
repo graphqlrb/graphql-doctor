@@ -527,6 +527,97 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
   end
 
+  it "finds the prepare and load methods that Execution::Next skips" do
+    skip "needs GraphQL-Ruby 2.6.3" if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.6.3")
+
+    code = <<~RUBY
+      module NextArguments
+        class Post < GraphQL::Schema::Object
+          field :id, String, hash_key: :id
+        end
+        class Clean < GraphQL::Schema::InputObject
+          argument :word, String, prepare: :clean
+          def clean(value) = "prepared"
+        end
+        class Save < GraphQL::Schema::Mutation
+          argument :name, String, prepare: :clean, required: false
+          argument :post_id, ID, loads: Post, required: false
+          argument :other_id, ID, loads: Post, required: false
+          field :seen, String, hash_key: :seen
+          def self.clean(value, context) = "prepared"
+          def load_post(id) = {id: "custom"}
+          def resolve(name: nil, post: nil, other: nil) = {seen: [name, post, other].compact.join(" ")}
+        end
+        class SaveClassic < GraphQL::Schema::RelayClassicMutation
+          argument :name, String, prepare: :clean, required: false
+          argument :word, String, required: false
+          field :seen, String, hash_key: :seen
+          def self.clean(value, context) = "prepared"
+          def load_word(word) = "loaded"
+          def resolve(name: nil, word: nil) = {seen: [name, word].compact.join(" ")}
+        end
+        class Mutation < GraphQL::Schema::Object
+          field :save, mutation: Save
+          field :classic, mutation: SaveClassic
+        end
+        class Query < GraphQL::Schema::Object
+          field :named, String, resolve_static: true do
+            argument :word, String, prepare: :clean
+          end
+          field :proc, String, resolve_static: true do
+            argument :word, String, prepare: ->(value, _context) { "prepared" }
+          end
+          field :input, String, resolve_static: true do
+            argument :word, Clean
+          end
+          def clean(value) = "prepared"
+          def self.named(context, word:) = word
+          def self.proc(context, word:) = word
+          def self.input(context, word:) = word[:word]
+          def named(word:) = word
+          def input(word:) = word[:word]
+        end
+        class Schema < GraphQL::Schema
+          query Query
+          mutation Mutation
+          use GraphQL::Execution::Next
+          def self.object_from_id(id, context) = {id: "global"}
+          def self.resolve_type(type, object, context) = Post
+        end
+        class NextSchema < Schema
+          use GraphQL::Execution::Next, as_default: true
+        end
+      end
+    RUBY
+
+    found = Dir.mktmpdir do |directory|
+      path = File.join(directory, "next_arguments.rb")
+      File.write(path, code)
+      load path
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      source = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load
+      [NextArguments::Schema, NextArguments::NextSchema].map do |schema|
+        runtime = GraphQL::Doctor::Runtime::Reflector.new(schema, source_index: source).call
+        correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+        GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+                                       .select { |item| item.code == "GQLD205" }.map { |item| item.message.scan(/`([^`]+)`/).flatten.first(2) }
+      end
+    end
+
+    expect(found.first).to be_empty
+    expect(found.last).to contain_exactly(%w[clean word], %w[clean name], %w[load_post postId], %w[load_word word])
+
+    legacy, following = %i[execute execute_next].map do |execute|
+      [%(query { named(word: "raw") }), %(mutation { save(name: "raw") { seen } }), "mutation { save(postId: 1) { seen } }",
+       %(mutation { classic(input: {word: "raw"}) { seen } }), %(mutation { classic(input: {name: "raw"}) { seen } }),
+       %(query { input(word: {word: "raw"}) })].map do |query|
+        NextArguments::Schema.public_send(execute, query, root_value: Object.new).to_h["data"].to_s[/raw|prepared|loaded|custom|global/]
+      end
+    end
+    expect(legacy).to eq(%w[prepared prepared custom loaded prepared prepared])
+    expect(following).to eq(%w[raw raw global raw prepared prepared])
+  end
+
   it "leaves the types of GraphQL-Ruby out of the coverage" do
     runtime = {"types" => [{"fields" => [
       {"owner" => "GraphQL::Types::Relay::PageInfo", "graphql_name" => "endCursor", "method_sym" => "end_cursor"},
