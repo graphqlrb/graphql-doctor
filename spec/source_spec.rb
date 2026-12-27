@@ -257,6 +257,38 @@ RSpec.describe GraphQL::Doctor::Source do
     )
   end
 
+  it "locates names that are strings" do
+    index = parse(<<~RUBY)
+      class Query
+        field "full_name", String do
+          argument "id", ID
+        end
+      end
+    RUBY
+
+    definitions = index.fields + index.arguments
+    expect(definitions.map { |item| [item.graphql_name, item.definition_location.start_column, item.definition_location.end_column] })
+      .to eq([["fullName", 9, 18], ["id", 14, 16]])
+  end
+
+  it "limits visibility to the scope and the receiver of the call" do
+    index = parse(<<~RUBY)
+      private
+      settings.configure { private }
+      module Types::Named
+        included do
+          private
+          def inside; end
+        end
+        Settings.private
+        def name; end
+      end
+    RUBY
+
+    expect(index.method_definitions.to_h { |method| [method.name, method.visibility] })
+      .to eq(inside: :private, name: :public)
+  end
+
   it "parses independent files in parallel" do
     Dir.mktmpdir do |directory|
       File.write(File.join(directory, "one.rb"), "class One\n field :one, String\nend\n")

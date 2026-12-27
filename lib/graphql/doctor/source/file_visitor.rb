@@ -16,7 +16,7 @@ module GraphQL
           @path = path
           @source = source
           @owners = []
-          @visibilities = []
+          @visibilities = [:public]
           @dynamic_reason = nil
           @current_field = nil
           @forced_visibility = nil
@@ -69,9 +69,19 @@ module GraphQL
           end
         end
 
+        # `private` in a block, such as `included do`, does not apply to the methods after the block.
+        def visit_block_node(node)
+          @visibilities << visibility
+          super
+        ensure
+          @visibilities.pop
+        end
+
         def visit_call_node(node)
-          return visit_visibility(node) if %i[private protected public].include?(node.name)
-          return visit_class_visibility(node) if %i[private_class_method public_class_method].include?(node.name)
+          if field_receiver?(node.receiver)
+            return visit_visibility(node) if %i[private protected public].include?(node.name)
+            return visit_class_visibility(node) if %i[private_class_method public_class_method].include?(node.name)
+          end
           return with_dynamic(:loop) { super } if LOOP_METHODS.include?(node.name) && node.block
           return visit_schema_dsl(node) if %i[field argument implements].include?(node.name)
 
@@ -167,7 +177,7 @@ module GraphQL
             options: keyword_options(arguments),
             arguments: [],
             block_location: node.block && location(node.block.location),
-            definition_location: location(name_node.value_loc),
+            definition_location: name_location(name_node),
             confidence: @dynamic_reason ? :dynamic : :certain
           )
           @index.fields << field
@@ -202,7 +212,7 @@ module GraphQL
             as: options[:as],
             prepare: options[:prepare],
             extras: options.fetch(:extras, []),
-            definition_location: location(name_node.value_loc),
+            definition_location: name_location(name_node),
             confidence: @dynamic_reason ? :dynamic : :certain
           )
           @index.arguments << definition
@@ -287,6 +297,10 @@ module GraphQL
           node.unescaped if node.is_a?(Prism::SymbolNode) || node.is_a?(Prism::StringNode)
         end
 
+        def name_location(node)
+          location(node.is_a?(Prism::SymbolNode) ? node.value_loc : node.content_loc)
+        end
+
         def field_receiver?(receiver)
           receiver.nil? || receiver.is_a?(Prism::SelfNode)
         end
@@ -325,7 +339,7 @@ module GraphQL
         end
 
         def visibility
-          @visibilities.last || :public
+          @visibilities.last
         end
 
         def with_dynamic(reason)
