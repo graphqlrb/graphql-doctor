@@ -113,6 +113,17 @@ RSpec.describe GraphQL::Doctor::Checks do
     )
   end
 
+  it "names the known class that lacks the method" do
+    source = source_index("class Query\n  field :title, String\nend\n")
+    known = field(owner: "Query", name: :title).merge(
+      "underlying_object_class" => "Record", "underlying_method_defined" => false
+    )
+
+    expect(diagnostics(source, runtime([known])).map { |item| [item.code, item.severity, item.message] }).to eq(
+      [["GQLD201", "warning", "Neither `Query#title` nor `Record#title` was found"]]
+    )
+  end
+
   it "accepts methods that receive the keywords as one Hash" do
     source = source_index(<<~RUBY)
       class Query

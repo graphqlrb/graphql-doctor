@@ -48,7 +48,12 @@ module GraphQL
             message = "Explicit field method `#{target}##{field.runtime['method_sym']}` does not exist"
           else
             code = "GQLD201"
-            message = "Resolver method `#{owner}##{name}` was not found; the underlying object may provide it"
+            target = field.runtime["underlying_object_class"]
+            message = if target
+                        "Neither `#{owner}##{name}` nor `#{target}##{field.runtime['method_sym']}` was found"
+                      else
+                        "Resolver method `#{owner}##{name}` was not found; the underlying object may provide it"
+                      end
           end
           diagnostic(code, message, field.source.definition_location, fingerprint: fingerprint(field, code))
         end
