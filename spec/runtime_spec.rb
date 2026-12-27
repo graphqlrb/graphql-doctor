@@ -475,9 +475,19 @@ RSpec.describe GraphQL::Doctor::Runtime do
           def ignored = "ignored"
           field :kept, String, resolve_legacy_instance_method: true
           def kept = "kept"
+          field :hash, String, method_conflict_warning: false
+        end
+        class Save < GraphQL::Schema::Mutation
+          field :text, String
+          field :keyed, String, hash_key: :keyed
+          def resolve = { text: "text", keyed: "keyed" }
+        end
+        class Mutation < GraphQL::Schema::Object
+          field :save, mutation: Save
         end
         class Schema < GraphQL::Schema
           query Query
+          mutation Mutation
           use GraphQL::Execution::Next, as_default: true
         end
       end
@@ -503,12 +513,15 @@ RSpec.describe GraphQL::Doctor::Runtime do
         ["GQLD301", "size:"],
         ["GQLD302", "length:"],
         ["GQLD302", "NextContracts::Query.short"],
-        ["GQLD201", "NextContracts::Query#ignored"]
+        ["GQLD201", "NextContracts::Query#ignored"],
+        ["GQLD201", "NextContracts::Save#text"]
       )
     end
 
     working = NextContracts::Schema.execute("{ title good(size: 1) named kept }", root_value: Object.new)
     expect(working["data"].values).to eq(%w[title good named kept])
+    expect(NextContracts::Schema.execute("mutation { save { keyed } }").to_h).to eq("data" => {"save" => {"keyed" => "keyed"}})
+    expect { NextContracts::Schema.execute("mutation { save { text } }") }.to raise_error(NoMethodError)
     %w[gone hidden renamed(size:1) short ignored].each do |field|
       expect { NextContracts::Schema.execute("{ #{field} }", root_value: Object.new) }.to raise_error(StandardError), field
     end

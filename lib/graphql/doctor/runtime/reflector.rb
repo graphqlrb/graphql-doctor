@@ -101,7 +101,7 @@ module GraphQL
           resolver_method = field.resolver ? field.resolver.resolve_method : field.resolver_method
           source_options = source_field_options(owner.name, field.graphql_name)
           # A mutation or a subscription returns a Hash, from which its payload fields are read.
-          payload_key = field.method_sym if owner < GraphQL::Schema::Resolver
+          payload_key = field.method_sym if owner < GraphQL::Schema::Resolver && !next_calls_object?(field)
           object_class = underlying_object_class(receiver)
           {
             "graphql_name" => field.graphql_name,
@@ -120,16 +120,22 @@ module GraphQL
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
             "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field, receiver) },
             "class_method" => class_method(field, receiver),
-            "ignored_by_next" => ignored_by_next?(field, receiver)
+            "ignored_by_next" => ignored_by_next?(field, receiver),
+            "next_calls_object" => next_calls_object?(field)
           }
         end
 
-        # By default, `Execution::Next` calls the method of the underlying object, not that of the type.
-        def ignored_by_next?(field, receiver)
-          return false unless field.respond_to?(:execution_mode) && field.execution_mode == :direct_send
-          return false unless @schema.respond_to?(:default_execution_next) && @schema.default_execution_next
+        # `Execution::Next` calls a method of the underlying object. It neither calls that of the type nor reads a Hash.
+        def next_calls_object?(field)
+          field.respond_to?(:execution_mode) && field.execution_mode == :direct_send &&
+            @schema.respond_to?(:default_execution_next) && @schema.default_execution_next
+        end
 
-          receiver.is_a?(Class) && !public_instance_method(receiver, field.resolver_method).nil?
+        def ignored_by_next?(field, receiver)
+          return false unless next_calls_object?(field) && receiver.is_a?(Class)
+
+          method = public_instance_method(receiver, field.resolver_method)
+          !method.nil? && !Object.ancestors.include?(method.owner)
         end
 
         # The method of the type itself that `resolve_static:`, `resolve_each:` or `resolve_batch:` names.

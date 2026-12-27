@@ -78,6 +78,7 @@ module GraphQL
                       else
                         "Resolver method `#{owner}##{name}` was not found; the underlying object may provide it"
                       end
+            message += ", but `Execution::Next` reads a Hash only with `hash_key:`" if field.runtime["next_calls_object"]
           end
           diagnostic(code, message, field.source.definition_location, fingerprint: fingerprint(field, code))
         end

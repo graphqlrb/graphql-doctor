@@ -76,7 +76,7 @@ module GraphQL
             raise Error, "Schema dump field values are invalid"
           end
           unless source_location?(field["resolver_source_location"]) &&
-                 %w[underlying_method_defined ignored_by_next].all? { |key| optional_boolean?(field, key) } &&
+                 %w[underlying_method_defined ignored_by_next next_calls_object].all? { |key| optional_boolean?(field, key) } &&
                  method_signature?(field["resolver_signature"]) &&
                  callback_locations?(field) && callback_signatures?(field) && class_method?(field["class_method"])
             raise Error, "Schema dump field values are invalid"
