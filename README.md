@@ -98,8 +98,7 @@ bundle exec graphql-doctor check --no-cache --jobs 4
 bundle exec graphql-doctor check --format sarif --out tmp/results.sarif
 ```
 
-Output formats are `text`, `json`, `sarif`, and `github`. Text is colored on a terminal; `--color` colors it elsewhere too, such as in the
-logs of a CI, and `NO_COLOR` and `--no-color` disable the colors.
+Output formats are `text`, `json`, `sarif`, and `github`. Text is colored on a terminal; `--color` colors it elsewhere too, such as in the logs of a CI, and `NO_COLOR` and `--no-color` disable the colors.
 
 Exit statuses are `0` when the configured threshold is clear, `1` when diagnostics meet `--fail-level`, and `2` for configuration, boot, or execution failures.
 
@@ -168,7 +167,7 @@ bundle exec graphql-doctor dump-schema --out tmp/schema.json
 bundle exec graphql-doctor check --no-boot --schema-dump tmp/schema.json
 ```
 
-Running `check --no-boot` without a schema dump performs static checks only. Cache files are stored under `.graphql-doctor/cache`; add `.graphql-doctor/` to the target application's `.gitignore`.
+Without a schema dump, `check --no-boot` only reports files that it cannot parse (GQLD104) and definitions that it cannot analyze (GQLD103). It compares no fields with methods, so it passes even if every resolver is wrong. Cache files are stored under `.graphql-doctor/cache`; add `.graphql-doctor/` to the target application's `.gitignore`.
 
 ## Diagnostics
 

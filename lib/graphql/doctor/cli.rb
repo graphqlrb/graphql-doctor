@@ -88,7 +88,9 @@ module GraphQL
         diagnostics = select_diagnostics(result.diagnostics, values[:only])
         sort_diagnostics(diagnostics)
         reporter(values[:format], output_io(values[:out]), values[:color]).report(diagnostics)
-        @err.puts("Runtime checks skipped: --no-boot") unless values[:boot] || values[:schema_dump]
+        unless values[:boot] || values[:schema_dump]
+          @err.puts("Checked only that the files can be read: --no-boot needs --schema-dump to compare fields with methods")
+        end
         return 2 if result.runtime_error
 
         threshold = SEVERITY_RANK.fetch(values[:fail_level]) { raise Error, "Invalid fail level" }

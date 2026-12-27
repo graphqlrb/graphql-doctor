@@ -37,6 +37,14 @@ RSpec.describe GraphQL::Doctor::CLI do
     end
   end
 
+  it "says that --no-boot alone compares no fields with methods" do
+    path = File.expand_path("fixtures/dummy_app/schema.rb", __dir__)
+    error = StringIO.new
+    described_class.start(["check", "--no-boot", "--no-cache", path], out: StringIO.new, err: error)
+
+    expect(error.string).to include("--no-boot needs --schema-dump")
+  end
+
   it "dumps schemas and reports full source coverage" do
     root = File.expand_path("fixtures/dummy_app", __dir__)
     out = StringIO.new
