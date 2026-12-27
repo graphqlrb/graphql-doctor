@@ -98,7 +98,8 @@ bundle exec graphql-doctor check --no-cache --jobs 4
 bundle exec graphql-doctor check --format sarif --out tmp/results.sarif
 ```
 
-Output formats are `text`, `json`, `sarif`, and `github`. `NO_COLOR` and `--no-color` disable ANSI output.
+Output formats are `text`, `json`, `sarif`, and `github`. Text is colored on a terminal; `--color` colors it elsewhere too, such as in the
+logs of a CI, and `NO_COLOR` and `--no-color` disable the colors.
 
 Exit statuses are `0` when the configured threshold is clear, `1` when diagnostics meet `--fail-level`, and `2` for configuration, boot, or execution failures.
 

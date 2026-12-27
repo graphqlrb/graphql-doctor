@@ -102,7 +102,7 @@ module GraphQL
         values = {
           config: ".graphql-doctor.yml", config_given: false, out: nil, schema_dump: nil, boot: true,
           cache: true, jobs: Etc.nprocessors, format: "text", only: nil,
-          fail_level: "error", color: true
+          fail_level: "error", color: nil
         }
         parser = OptionParser.new
         configure_options(parser, values)
@@ -220,7 +220,7 @@ module GraphQL
       end
 
       def reporter(format, io, color)
-        REPORTERS.fetch(format).new(io: io, color: color)
+        REPORTERS.fetch(format).new(io: io, color: color.nil? ? io.tty? : color)
       end
     end
   end

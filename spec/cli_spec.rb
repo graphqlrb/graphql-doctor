@@ -20,6 +20,23 @@ RSpec.describe GraphQL::Doctor::CLI do
     end
   end
 
+  it "colors text only on a terminal unless told to" do
+    Dir.mktmpdir do |directory|
+      file = File.join(directory, "broken.rb")
+      File.write(file, "class A")
+      colored = lambda do |tty, *options|
+        out = StringIO.new
+        out.define_singleton_method(:tty?) { tty }
+        described_class.start(["check", "--no-boot", "--no-cache", *options, file], out: out, err: StringIO.new)
+        expect(out.string).to include("GQLD104")
+        out.string.include?("\e[")
+      end
+
+      expect([colored.call(false), colored.call(true)]).to eq([false, true])
+      expect([colored.call(false, "--color"), colored.call(true, "--no-color")]).to eq([true, false])
+    end
+  end
+
   it "dumps schemas and reports full source coverage" do
     root = File.expand_path("fixtures/dummy_app", __dir__)
     out = StringIO.new
