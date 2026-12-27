@@ -362,6 +362,16 @@ RSpec.describe GraphQL::Doctor::Runtime do
     )
   end
 
+  it "leaves the types of GraphQL-Ruby out of the coverage" do
+    runtime = {"types" => [{"fields" => [
+      {"owner" => "GraphQL::Types::Relay::PageInfo", "graphql_name" => "endCursor", "method_sym" => "end_cursor"},
+      {"owner" => "PostType", "graphql_name" => "title", "method_sym" => "title"}
+    ]}]}
+    correlation = GraphQL::Doctor::Correlation::Correlator.new(GraphQL::Doctor::Source::Index.new, runtime)
+
+    expect(correlation.runtime_only.map { |field| field.runtime["owner"] }).to eq(["PostType"])
+  end
+
   it "checks inherited runtime signatures when their source is excluded" do
     source_text = <<~RUBY
       module ExternalSignatureFixture

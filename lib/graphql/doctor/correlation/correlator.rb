@@ -18,8 +18,9 @@ module GraphQL
           fields.select { |field| field.status == :matched }
         end
 
+        # Without the fields of GraphQL-Ruby's own types, such as PageInfo, which no application defines.
         def runtime_only
-          fields.select { |field| field.status == :runtime_only }
+          fields.select { |field| field.status == :runtime_only && !field.runtime["owner"].start_with?("GraphQL::") }
         end
 
         def source_only
