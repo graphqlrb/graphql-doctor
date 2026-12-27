@@ -358,6 +358,22 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(fields.fetch("missing")["underlying_method_defined"]).to be(false)
   end
 
+  it "finds the methods that Active Record defines for columns when they are first used" do
+    record = stub_const("LazyRecord", Class.new { def self.define_attribute_methods = attr_reader(:title) })
+    type = stub_const("LazyRecordType", Class.new(GraphQL::Schema::Object) do
+      define_singleton_method(:object_class) { record }
+      field :title, String
+      field :missing, String
+    end)
+    query = stub_const("LazyRecordQuery", Class.new(GraphQL::Schema::Object) { field :record, type })
+    schema = stub_const("LazyRecordSchema", Class.new(GraphQL::Schema) { query(query) })
+
+    types = GraphQL::Doctor::Runtime::Reflector.new(schema).call.fetch("types")
+    fields = types.find { |item| item["ruby_class"] == "LazyRecordType" }.fetch("fields")
+    expect(fields.to_h { |field| field.values_at("graphql_name", "underlying_method_defined") })
+      .to eq("title" => true, "missing" => false)
+  end
+
   it "only suppresses configured abstract resolvers when a subclass exists" do
     base = stub_const("Resolvers::AuditBase", Class.new(GraphQL::Schema::Resolver))
     stub_const("Resolvers::AuditChild", Class.new(base))

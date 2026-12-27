@@ -284,7 +284,11 @@ module GraphQL
           return unless owner.is_a?(Class) && owner < GraphQL::Schema::Object && owner.respond_to?(:object_class)
 
           object_class = owner.object_class
-          object_class if object_class.is_a?(Class) && object_class.name && !(object_class <= Hash)
+          return unless object_class.is_a?(Class) && object_class.name && !(object_class <= Hash)
+
+          # Active Record defines the methods of the columns when the first record is made.
+          object_class.define_attribute_methods if object_class.respond_to?(:define_attribute_methods)
+          object_class
         rescue StandardError
           nil
         end

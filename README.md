@@ -139,6 +139,17 @@ abstract_classes:
 require_suppression_reason: true
 ```
 
+A field without a resolver method reads the object of its type. To check such fields too, tell the types which class their objects have. In a Rails application, the base class can derive it from the name of the type:
+
+```ruby
+class Types::BaseObject < GraphQL::Schema::Object
+  # Types::PostType shows a Post
+  def self.object_class = name.demodulize.delete_suffix("Type").safe_constantize
+end
+```
+
+A field is then accepted if the class has a public method or an Active Record column of that name. Otherwise it is reported as `GQLD201`, or as the error `GQLD203` if it has the `method:` option. A type can define `object_class` itself, and `nil` means that the class is unknown.
+
 `GQLD102`, `GQLD103`, and `GQLD305` are disabled by default. Use `--only` or `checks` to enable them.
 
 ## CI
