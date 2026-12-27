@@ -31,7 +31,7 @@
 - Maps runtime fields and arguments back to exact Ruby source locations
 - Checks resolver method existence and visibility, for a field of an interface or a base class in each type that has it
 - Verifies keywords after `loads:`, `as:`, `extras:`, defaults, and nullability
-- Validates `prepare:`, `ready?`, `authorized?`, `subscribe` and `update` of subscriptions, and opt-in execution callbacks
+- Validates `prepare:`, `ready?`, `authorized?`, `subscribe` and `update` of subscriptions, and the class methods of `resolve_static:`, `resolve_each:` and `resolve_batch:`
 - Finds unregistered resolver and mutation classes
 - Reports as text, JSON, SARIF, or GitHub Actions annotations
 - Supports schema dumps for CI jobs that cannot boot the application
@@ -113,7 +113,6 @@ Exit statuses are `0` when the configured threshold is clear, `1` when diagnosti
 | `checks` | Mapping | See below | Per-code `enabled` and `severity` overrides |
 | `allow_underlying_object` | String[] | `[]` | Types allowed to resolve through their backing objects |
 | `abstract_classes` | String[] | `[]` | Base resolvers and mutations excluded from registration checks |
-| `experimental.new_execution_api` | Boolean | `false` | Enable checks for the experimental execution callback |
 | `require_suppression_reason` | Boolean | `false` | Ignore suppression comments without a reason |
 
 Example configuration:

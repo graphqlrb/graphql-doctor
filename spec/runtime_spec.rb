@@ -444,6 +444,76 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
   end
 
+  it "checks the methods that Execution::Next calls" do
+    skip "needs GraphQL-Ruby 2.6.3" if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.6.3")
+
+    code = <<~RUBY
+      module NextContracts
+        module Titled
+          include GraphQL::Schema::Interface
+          field :title, String, resolve_static: true
+        end
+        class Query < GraphQL::Schema::Object
+          implements Titled
+          def self.title(context) = "title"
+          field :good, String, resolve_static: true do
+            argument :size, Integer
+          end
+          def self.good(context, size:) = "good"
+          field :named, String, resolve_each: :find_named
+          def self.find_named(object, context) = "named"
+          field :gone, String, resolve_static: true
+          field :hidden, String, resolve_static: true
+          private_class_method def self.hidden(context) = "hidden"
+          field :renamed, String, resolve_batch: true do
+            argument :size, Integer
+          end
+          def self.renamed(objects, context, length:) = objects
+          field :short, String, resolve_each: true
+          def self.short(object) = "short"
+          field :ignored, String
+          def ignored = "ignored"
+          field :kept, String, resolve_legacy_instance_method: true
+          def kept = "kept"
+        end
+        class Schema < GraphQL::Schema
+          query Query
+          use GraphQL::Execution::Next, as_default: true
+        end
+      end
+    RUBY
+
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "next_contracts.rb")
+      File.write(path, code)
+      load path
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      source = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load
+      dump = File.join(directory, "schema.json")
+      File.open(dump, "w") do |io|
+        GraphQL::Doctor::Runtime::Dump.write(GraphQL::Doctor::Runtime::Reflector.new(NextContracts::Schema, source_index: source).call, io)
+      end
+      runtime = GraphQL::Doctor::Runtime::Dump.read(dump)
+      correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+      result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+
+      expect(result.map { |item| [item.code, item.message[/`([^`]+)`/, 1]] }).to contain_exactly(
+        ["GQLD202", "NextContracts::Query.gone"],
+        ["GQLD202", "NextContracts::Query.hidden"],
+        ["GQLD301", "size:"],
+        ["GQLD302", "length:"],
+        ["GQLD302", "NextContracts::Query.short"],
+        ["GQLD201", "NextContracts::Query#ignored"]
+      )
+    end
+
+    working = NextContracts::Schema.execute("{ title good(size: 1) named kept }", root_value: Object.new)
+    expect(working["data"].values).to eq(%w[title good named kept])
+    %w[gone hidden renamed(size:1) short ignored].each do |field|
+      expect { NextContracts::Schema.execute("{ #{field} }", root_value: Object.new) }.to raise_error(StandardError), field
+    end
+  end
+
   it "leaves the types of GraphQL-Ruby out of the coverage" do
     runtime = {"types" => [{"fields" => [
       {"owner" => "GraphQL::Types::Relay::PageInfo", "graphql_name" => "endCursor", "method_sym" => "end_cursor"},

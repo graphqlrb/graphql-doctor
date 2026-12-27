@@ -8,20 +8,44 @@ module GraphQL
       class ResolverMethodPresence < Base
         def call(field)
           return [] unless field.status == :matched && field.source.confidence != :dynamic
+          return class_method_diagnostics(field) if field.runtime["class_method"]
           return [] if field.runtime["hash_key"] || field.runtime["dig_keys"]
           return [] if field.source.options[:hash_key] || field.source.options[:dig]
 
           owner, name, method = method_target(field)
+          return [ignored_diagnostic(field, owner, name)].compact if field.runtime["ignored_by_next"]
           return visibility_diagnostic(field, method) if method
           return [] if field.runtime["resolver_source_location"]
           return [] if field.runtime["underlying_method_defined"]
-          return [] if experimental_method?(owner)
           return [] if @config["allow_underlying_object"].intersect?([field.source.owner, receiver(field)])
 
           [missing_diagnostic(field, owner, name)].compact
         end
 
         private
+
+        def class_method_diagnostics(field)
+          method = class_method(field)
+          return [] if method&.visibility == :public
+
+          target = field.runtime["class_method"].values_at("owner", "name").join(".")
+          [diagnostic(
+            "GQLD202",
+            "Class method `#{target}` #{method ? "is #{method.visibility}" : 'does not exist'}",
+            method&.location || field.source.definition_location,
+            fingerprint: fingerprint(field, "GQLD202")
+          )].compact
+        end
+
+        def ignored_diagnostic(field, owner, name)
+          diagnostic(
+            "GQLD201",
+            "`#{owner}##{name}` is not called, because `Execution::Next` is the default of the schema; " \
+            "add `resolve_legacy_instance_method: true` to call it",
+            field.source.definition_location,
+            fingerprint: fingerprint(field, "GQLD201")
+          )
+        end
 
         def visibility_diagnostic(field, method)
           return [] if method.visibility == :public
@@ -60,12 +84,6 @@ module GraphQL
 
         def fingerprint(field, code)
           [receiver(field), field.source.graphql_name, code].join(":")
-        end
-
-        def experimental_method?(owner)
-          return false unless @config["experimental"].fetch("new_execution_api", false)
-
-          %i[resolve_static resolve_batch resolve_each].any? { |name| find_method(owner, name) }
         end
       end
     end

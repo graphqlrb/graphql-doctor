@@ -76,9 +76,9 @@ module GraphQL
             raise Error, "Schema dump field values are invalid"
           end
           unless source_location?(field["resolver_source_location"]) &&
-                 optional_boolean?(field, "underlying_method_defined") &&
+                 %w[underlying_method_defined ignored_by_next].all? { |key| optional_boolean?(field, key) } &&
                  method_signature?(field["resolver_signature"]) &&
-                 callback_locations?(field) && callback_signatures?(field)
+                 callback_locations?(field) && callback_signatures?(field) && class_method?(field["class_method"])
             raise Error, "Schema dump field values are invalid"
           end
         end
@@ -126,6 +126,14 @@ module GraphQL
           callbacks = field.fetch("callback_signatures", {})
           callbacks.is_a?(Hash) && (callbacks.keys - CALLBACKS).empty? &&
             callbacks.values.all? { |signature| method_signature?(signature) }
+        end
+
+        def class_method?(value)
+          return true if value.nil?
+
+          value.is_a?(Hash) && %w[owner name].all? { |key| value[key].is_a?(String) } &&
+            value["positionals"].is_a?(Array) && value["positionals"].all?(String) &&
+            source_location?(value["source_location"]) && method_signature?(value["signature"])
         end
 
         def method_signature?(signature)

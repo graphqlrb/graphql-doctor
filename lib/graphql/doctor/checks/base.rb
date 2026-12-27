@@ -79,25 +79,40 @@ module GraphQL
           field.runtime["receiver"] || field.source.owner
         end
 
-        def reflected_method(owner, name, source_location:, signature:, fallback_location:)
-          source_method = method_at(source_location, name: name, singleton: false)
+        def class_method(field)
+          item = field.runtime["class_method"]
+          return unless item && item["signature"]
+
+          reflected_method(
+            item["owner"],
+            item["name"].to_sym,
+            source_location: item["source_location"],
+            signature: item["signature"],
+            fallback_location: field.source.definition_location,
+            singleton: true
+          )
+        end
+
+        def reflected_method(owner, name, source_location:, signature:, fallback_location:, singleton: false)
+          source_method = method_at(source_location, name: name, singleton: singleton)
           if signature
             return runtime_method(
               owner, name, signature,
               source_method&.location || fallback_location,
-              source_method&.parameter_locations || {}
+              source_method&.parameter_locations || {},
+              singleton
             )
           end
 
           source_method || find_method(owner, name, source_location: source_location)
         end
 
-        def runtime_method(owner, name, signature, location, parameter_locations)
+        def runtime_method(owner, name, signature, location, parameter_locations, singleton)
           IR::MethodDefinition.new(
             owner: owner,
             name: name.to_sym,
             visibility: signature.fetch("visibility").to_sym,
-            singleton: false,
+            singleton: singleton,
             required_keywords: signature.fetch("required_keywords").map(&:to_sym),
             optional_keywords: signature.fetch("optional_keywords").map(&:to_sym),
             keyword_defaults: {},

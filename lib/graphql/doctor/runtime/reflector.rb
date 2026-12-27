@@ -8,6 +8,10 @@ module GraphQL
       class Reflector
         OWNER_PREPARE_VERSION = Gem::Version.new("2.1.8")
         CONNECTION_KEYWORDS = %i[first last before after].freeze
+        # What `Execution::Next` passes to the class methods of a field before its arguments.
+        CLASS_METHOD_POSITIONALS = {
+          resolve_static: %w[context], resolve_each: %w[object context], resolve_batch: %w[objects context]
+        }.freeze
 
         def initialize(schema, source_index: nil, abstract_classes: [])
           @schema = schema
@@ -57,7 +61,9 @@ module GraphQL
           own = reflect_field_for(field, field.owner)
           return own if field.resolver
 
-          heirs = heirs(field).uniq { |type| [instance_method(type, field.resolver_method)&.owner, underlying_object_class(type)] }
+          heirs = heirs(field).uniq do |type|
+            [instance_method(type, field.resolver_method)&.owner, underlying_object_class(type), class_method(field, type)]
+          end
           return own if heirs.empty? || heirs == [field.owner]
 
           own.merge("implementations" => heirs.map { |type| reflect_implementation(field, type) })
@@ -67,7 +73,8 @@ module GraphQL
         def reflect_implementation(field, type)
           method_owner = instance_method(type, field.resolver_method)&.owner || type
           reflect_field_for(field, type).slice(
-            "resolver_source_location", "resolver_signature", "underlying_object_class", "underlying_method_defined", "arguments"
+            "resolver_source_location", "resolver_signature", "underlying_object_class", "underlying_method_defined", "arguments",
+            "class_method", "ignored_by_next"
           ).merge("receiver" => (method_owner.name unless method_owner == field.owner))
         end
 
@@ -111,7 +118,33 @@ module GraphQL
             **method_metadata(resolver_owner, resolver_method, field.resolver),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
-            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field, receiver) }
+            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field, receiver) },
+            "class_method" => class_method(field, receiver),
+            "ignored_by_next" => ignored_by_next?(field, receiver)
+          }
+        end
+
+        # By default, `Execution::Next` calls the method of the underlying object, not that of the type.
+        def ignored_by_next?(field, receiver)
+          return false unless field.respond_to?(:execution_mode) && field.execution_mode == :direct_send
+          return false unless @schema.respond_to?(:default_execution_next) && @schema.default_execution_next
+
+          receiver.is_a?(Class) && !public_instance_method(receiver, field.resolver_method).nil?
+        end
+
+        # The method of the type itself that `resolve_static:`, `resolve_each:` or `resolve_batch:` names.
+        def class_method(field, receiver)
+          return unless receiver.is_a?(Class) && field.respond_to?(:execution_mode)
+          return unless (positionals = CLASS_METHOD_POSITIONALS[field.execution_mode])
+
+          name = field.execution_mode_key
+          method = receiver.method(name) if receiver.respond_to?(name, true)
+          {
+            "owner" => receiver.name,
+            "name" => name.to_s,
+            "positionals" => positionals,
+            "source_location" => method&.source_location,
+            "signature" => method_signature(receiver.singleton_class, name, method)
           }
         end
 

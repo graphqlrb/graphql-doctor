@@ -468,19 +468,20 @@ RSpec.describe GraphQL::Doctor::Checks do
     expect(diagnostics(source, runtime([object_field])).map(&:code)).not_to include("GQLD307")
   end
 
-  it "validates the opt-in execution API without requiring a legacy resolver" do
-    source = source_index(<<~RUBY)
-      class Resolver
-        field :run, String
-        def resolve_static(context:); end
-      end
-    RUBY
-    runtime_ir = runtime([field(owner: "Resolver", name: :run)])
-    config = GraphQL::Doctor::Config.new(
-      "experimental" => {"new_execution_api" => true}
-    )
+  it "accepts methods that take the arguments as one Hash, unless all may be omitted" do
+    [[true, []], [false, ["GQLD301", "GQLD302"]]].each do |required, codes|
+      source = source_index(<<~RUBY)
+        class Query
+          field :run, String do
+            argument :value, String, required: #{required}
+          end
+          def run(options); end
+        end
+      RUBY
+      runtime_ir = runtime([field(owner: "Query", name: :run, arguments: [argument(name: :value, required: required)])])
 
-    expect(diagnostics(source, runtime_ir, config).map(&:code)).to eq(["GQLD307"])
+      expect(diagnostics(source, runtime_ir).map(&:code)).to match_array(codes)
+    end
   end
 
   it "keeps source-only and dynamic diagnostics opt-in" do

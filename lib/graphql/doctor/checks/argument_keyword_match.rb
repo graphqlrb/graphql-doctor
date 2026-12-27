@@ -10,18 +10,47 @@ module GraphQL
           return [] unless field.status == :matched && field.source.confidence != :dynamic
 
           owner, _name, method = method_target(field)
-          diagnostics = experimental_diagnostics(field, owner)
-          return diagnostics unless method && !method.dynamic
-
           expected = expected_keywords(field)
+          diagnostics = class_method_diagnostics(field, expected)
+          return diagnostics.compact unless method && !method.dynamic
+
           diagnostics.concat(argument_diagnostics(field, method, expected))
-          diagnostics.concat(extra_diagnostics(field, method, expected[:extras]))
+          diagnostics.concat(extra_diagnostics(field, method, expected))
           diagnostics.concat(prepare_diagnostics(field))
           diagnostics.concat(callback_diagnostics(field, owner, expected))
           diagnostics.compact
         end
 
         private
+
+        def class_method_diagnostics(field, expected)
+          method = class_method(field)
+          return [] unless method&.visibility == :public
+
+          names = field.runtime["class_method"]["positionals"]
+          accepted = method.required_positionals + method.optional_positionals
+          keywords_only = method.dup.tap do |copy|
+            copy.required_positionals = [method.required_positionals - names.length, 0].max
+            copy.optional_positionals = [accepted - names.length, 0].max - copy.required_positionals
+          end
+          diagnostics = argument_diagnostics(field, keywords_only, expected)
+          diagnostics.concat(extra_diagnostics(field, keywords_only, expected))
+          if accepted < names.length && !method.accepts_positional_rest
+            diagnostics << class_method_positionals(field, method)
+          end
+          diagnostics
+        end
+
+        def class_method_positionals(field, method)
+          names = field.runtime["class_method"]["positionals"]
+          diagnostic(
+            "GQLD302",
+            "Class method `#{method_label(field, method)}` must accept #{names.length} positional " \
+            "#{names.one? ? 'argument' : 'arguments'}: #{names.join(' and ')}",
+            method.location,
+            fingerprint: fingerprint(field, "GQLD302", "class positional")
+          )
+        end
 
         def expected_keywords(field)
           always = []
@@ -38,6 +67,8 @@ module GraphQL
         end
 
         def argument_diagnostics(field, method, expected)
+          return [] if takes_keywords_as_hash?(method, expected)
+
           accepted = method.required_keywords + method.optional_keywords
           expected_arguments = expected[:always] + expected[:maybe]
           diagnostics = []
@@ -46,7 +77,7 @@ module GraphQL
               diagnostics << missing_keyword(field, method, keyword)
             end
             (method.required_keywords - expected_arguments - expected[:extras]).each do |keyword|
-              diagnostics << unexpected_required(field, keyword, expected_arguments)
+              diagnostics << unexpected_required(field, method, keyword, expected_arguments)
             end
             if @config.check_enabled?("GQLD305")
               (method.optional_keywords - expected_arguments - expected[:extras]).each do |keyword|
@@ -61,9 +92,10 @@ module GraphQL
           diagnostics
         end
 
-        def extra_diagnostics(field, method, extras)
-          return [] if accepts_any_keyword?(method)
+        def extra_diagnostics(field, method, expected)
+          return [] if accepts_any_keyword?(method) || takes_keywords_as_hash?(method, expected)
 
+          extras = expected[:extras]
           accepted = method.required_keywords + method.optional_keywords
           (extras - accepted).filter_map do |extra|
             diagnostic(
@@ -135,6 +167,7 @@ module GraphQL
               fallback_location: field.source.definition_location
             )
             next unless method && !method.dynamic
+            next if takes_keywords_as_hash?(method, expected)
 
             accepted = method.required_keywords + method.optional_keywords
             expected_keywords = expected[:always] + expected[:maybe] + expected[:extras]
@@ -151,6 +184,13 @@ module GraphQL
               fingerprint: fingerprint(field, "GQLD307", name)
             )
           end
+        end
+
+        # Ruby passes keywords as one Hash to a method that declares none, if there is at least one.
+        def takes_keywords_as_hash?(method, expected)
+          method.required_positionals.to_i == 1 && !method.forbids_keywords && !method.accepts_keyword_rest &&
+            (method.required_keywords + method.optional_keywords).empty? &&
+            (expected[:always] + expected[:extras] - expected[:added]).any?
         end
 
         # Ruby passes keywords as one Hash to a method that declares none.
@@ -183,29 +223,6 @@ module GraphQL
           argument["prepare_source_location"]
         end
 
-        def experimental_diagnostics(field, owner)
-          return [] unless @config["experimental"].fetch("new_execution_api", false)
-
-          signatures = {
-            resolve_static: [:context],
-            resolve_batch: %i[objects context],
-            resolve_each: %i[object context]
-          }
-          signatures.filter_map do |name, required|
-            method = find_method(owner, name)
-            next unless method
-            next if method.required_keywords.sort == required.sort && method.accepts_keyword_rest
-
-            keywords = required.map { |key| "#{key}:" }.join(", ")
-            diagnostic(
-              "GQLD307",
-              "Experimental callback `#{owner}##{name}` must require #{keywords} and accept `**arguments`",
-              method.location,
-              fingerprint: fingerprint(field, "GQLD307", name)
-            )
-          end
-        end
-
         def missing_keyword(field, method, keyword)
           source = runtime_argument_source(field, keyword)
           accepted = method.required_keywords + method.optional_keywords
@@ -228,8 +245,7 @@ module GraphQL
           )
         end
 
-        def unexpected_required(field, keyword, expected)
-          method = method_target(field).last
+        def unexpected_required(field, method, keyword, expected)
           suggestion = nearest(expected, keyword)
           source_argument = field.source.arguments.find { |argument| argument.ruby_name == keyword }
           loads_note = source_argument&.loads ? " (after `loads:` conversion)" : ""
@@ -263,6 +279,8 @@ module GraphQL
         end
 
         def required_positional(field, method)
+          return class_method_positionals(field, method) if method.singleton
+
           count = method.required_positionals
           noun = count == 1 ? "argument" : "arguments"
           diagnostic(
@@ -274,6 +292,8 @@ module GraphQL
         end
 
         def method_label(field, method)
+          return "#{method.owner}.#{method.name}" if method.singleton
+
           "#{field.runtime['receiver']}##{method.name}"
         end
 
