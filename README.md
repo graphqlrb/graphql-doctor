@@ -29,7 +29,7 @@
 ## Features
 
 - Maps runtime fields and arguments back to exact Ruby source locations
-- Checks resolver method existence and visibility
+- Checks resolver method existence and visibility, for a field of an interface or a base class in each type that has it
 - Verifies keywords after `loads:`, `as:`, `extras:`, defaults, and nullability
 - Validates `prepare:`, `ready?`, `authorized?`, `subscribe` and `update` of subscriptions, and opt-in execution callbacks
 - Finds unregistered resolver and mutation classes

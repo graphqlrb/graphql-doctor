@@ -362,6 +362,88 @@ RSpec.describe GraphQL::Doctor::Runtime do
     )
   end
 
+  it "checks the method that each type has for an inherited field" do
+    source_text = <<~RUBY
+      module InheritanceFixture
+        module Titled
+          include GraphQL::Schema::Interface
+          field :title, String do
+            argument :size, Integer
+          end
+          field :slug, String
+          def title = raise(NotImplementedError)
+        end
+
+        class Base < GraphQL::Schema::Object
+          field :name, String do
+            argument :short, String, required: :nullable, as: :brief
+          end
+          def name(brief:) = brief
+        end
+
+        class Good < Base
+          implements Titled
+          def title(size:) = size.to_s
+          def slug = "good"
+        end
+
+        class Bad < Base
+          implements Titled
+          def title(length:) = length.to_s
+          def name(short:) = short
+        end
+
+        class Changed < GraphQL::Schema::Subscription
+          field :name, String
+          def update = {name: "x"}
+        end
+
+        class Subscription < GraphQL::Schema::Object
+          field :changed, subscription: Changed
+        end
+
+        class Query < GraphQL::Schema::Object
+          field :good, Good
+          field :bad, Bad
+          def good = {}
+          def bad = {}
+        end
+
+        class Schema < GraphQL::Schema
+          query Query
+          subscription Subscription
+        end
+      end
+    RUBY
+    source = Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), source_text)
+      local_config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      GraphQL::Doctor::Source::Loader.new(root: directory, config: local_config, cache: false).load
+    end
+    Object.class_eval(source_text)
+    reflected = GraphQL::Doctor::Runtime::Reflector.new(InheritanceFixture::Schema).call
+    dumped = Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.json")
+      File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(reflected, io) }
+      GraphQL::Doctor::Runtime::Dump.read(path)
+    end
+
+    [reflected, dumped].each do |runtime|
+      correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+      result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+
+      expect(result.map(&:message)).to contain_exactly(
+        "GraphQL keyword `size:` is not accepted by `InheritanceFixture::Bad#title`",
+        "Required Ruby keyword `length:` has no GraphQL argument",
+        "GraphQL keyword `brief:` is not accepted by `InheritanceFixture::Bad#name`",
+        "Required Ruby keyword `short:` has no GraphQL argument",
+        "Resolver method `InheritanceFixture::Bad#slug` was not found; the underlying object may provide it"
+      )
+      expect(result.map(&:fingerprint).uniq.length).to eq(5)
+      expect(correlation.runtime_only).to be_empty
+    end
+  end
+
   it "leaves the types of GraphQL-Ruby out of the coverage" do
     runtime = {"types" => [{"fields" => [
       {"owner" => "GraphQL::Types::Relay::PageInfo", "graphql_name" => "endCursor", "method_sym" => "end_cursor"},

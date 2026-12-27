@@ -58,7 +58,7 @@ module GraphQL
         def method_target(field)
           runtime = field.runtime
           source = field.source
-          owner = runtime["resolver_class"] || source.owner
+          owner = runtime["resolver_class"] || receiver(field)
           name = if runtime["resolver_class"] || source.options[:resolver_method] || source.options[:method]
                    runtime["resolver_method"]
                  else
@@ -73,6 +73,10 @@ module GraphQL
             fallback_location: source.definition_location
           )
           [owner, name, method]
+        end
+
+        def receiver(field)
+          field.runtime["receiver"] || field.source.owner
         end
 
         def reflected_method(owner, name, source_location:, signature:, fallback_location:)

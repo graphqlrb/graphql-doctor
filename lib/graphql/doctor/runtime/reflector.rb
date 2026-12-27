@@ -28,11 +28,11 @@ module GraphQL
         private
 
         def reflected_types
-          @reflected_types ||= @schema.types.values.filter_map do |type|
+          @reflected_types ||= schema_types.keys.filter_map do |type|
             next unless reflectable_type?(type)
 
             fields = (type.respond_to?(:fields) ? type.fields.values : []).filter_map do |field|
-              reflect_field(field) if owned_field?(field, type)
+              reflect_field(field) if owned_field?(field, type) || first_heir?(field, type)
             end
             next if fields.empty? && built_in?(type)
 
@@ -47,16 +47,55 @@ module GraphQL
           end
         end
 
-        def reflect_field(field)
-          owner = field.owner
-          return if owner.name.nil?
+        def schema_types
+          @schema_types ||= @schema.types.values.to_h { |type| [type, true] }.compare_by_identity
+        end
 
-          resolver_owner = field.resolver || owner
+        def reflect_field(field)
+          return if field.owner.name.nil?
+
+          own = reflect_field_for(field, field.owner)
+          return own if field.resolver
+
+          heirs = heirs(field).uniq { |type| [instance_method(type, field.resolver_method)&.owner, underlying_object_class(type)] }
+          return own if heirs.empty? || heirs == [field.owner]
+
+          own.merge("implementations" => heirs.map { |type| reflect_implementation(field, type) })
+        end
+
+        # What differs between the types that have the field, because each may define its method.
+        def reflect_implementation(field, type)
+          method_owner = instance_method(type, field.resolver_method)&.owner || type
+          reflect_field_for(field, type).slice(
+            "resolver_source_location", "resolver_signature", "underlying_object_class", "underlying_method_defined", "arguments"
+          ).merge("receiver" => (method_owner.name unless method_owner == field.owner))
+        end
+
+        # The object types that have the field, whether they define or inherit it.
+        def heirs(field)
+          @heirs ||= schema_types.keys.each_with_object({}.compare_by_identity) do |type, heirs|
+            next unless type_kind(type) == "OBJECT"
+
+            type.fields.each_value { |inherited| (heirs[inherited] ||= []) << type }
+          end
+          @heirs.fetch(field, [])
+        end
+
+        # Abstract classes are not in the schema, so the first type that inherits their field reports it.
+        def first_heir?(field, type)
+          return false if schema_types.key?(field.owner) || built_in?(field.owner)
+
+          heirs(field).first == type
+        end
+
+        def reflect_field_for(field, receiver)
+          owner = field.owner
+          resolver_owner = field.resolver || receiver
           resolver_method = field.resolver ? field.resolver.resolve_method : field.resolver_method
           source_options = source_field_options(owner.name, field.graphql_name)
-          # A mutation returns a Hash, from which its payload fields are read.
-          payload_key = field.method_sym if owner < GraphQL::Schema::Mutation
-          object_class = underlying_object_class(owner)
+          # A mutation or a subscription returns a Hash, from which its payload fields are read.
+          payload_key = field.method_sym if owner < GraphQL::Schema::Resolver
+          object_class = underlying_object_class(receiver)
           {
             "graphql_name" => field.graphql_name,
             "owner" => owner.name,
@@ -72,13 +111,13 @@ module GraphQL
             **method_metadata(resolver_owner, resolver_method, field.resolver),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
-            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field) }
+            "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field, receiver) }
           }
         end
 
-        def reflect_argument(argument, field)
+        def reflect_argument(argument, field, receiver)
           prepare = prepare_value(argument.prepare)
-          method, dispatch = prepare_method(prepare, field)
+          method, dispatch = prepare_method(prepare, field, receiver)
           {
             "graphql_name" => argument.graphql_name,
             "keyword" => argument.keyword.to_s,
@@ -96,10 +135,10 @@ module GraphQL
           }
         end
 
-        def prepare_method(prepare, field)
+        def prepare_method(prepare, field, receiver)
           return [nil, nil] unless prepare
 
-          object_method = public_instance_method(field.owner, prepare)
+          object_method = public_instance_method(receiver, prepare)
           return [object_method, "object"] if object_method
           return [nil, nil] unless field.resolver && Gem::Version.new(GraphQL::VERSION) >= OWNER_PREPARE_VERSION
 
@@ -116,7 +155,9 @@ module GraphQL
             next false unless validator.is_a?(GraphQL::Schema::Validator::RequiredValidator)
 
             names = Array(validator.instance_variable_get(:@one_of))
-            names.one? && GraphQL::Schema::Member::BuildType.camelize(names.first.to_s) == argument.graphql_name
+            # GraphQL-Ruby 2.6.3 and later name the keyword, which `as:` changes.
+            names.one? && (names.first == argument.keyword ||
+              GraphQL::Schema::Member::BuildType.camelize(names.first.to_s) == argument.graphql_name)
           end
         end
 

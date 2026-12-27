@@ -16,7 +16,7 @@ module GraphQL
           return [] if field.runtime["resolver_source_location"]
           return [] if field.runtime["underlying_method_defined"]
           return [] if experimental_method?(owner)
-          return [] if @config["allow_underlying_object"].include?(field.source.owner)
+          return [] if @config["allow_underlying_object"].intersect?([field.source.owner, receiver(field)])
 
           [missing_diagnostic(field, owner, name)].compact
         end
@@ -54,7 +54,7 @@ module GraphQL
         end
 
         def fingerprint(field, code)
-          [field.source.owner, field.source.graphql_name, code].join(":")
+          [receiver(field), field.source.graphql_name, code].join(":")
         end
 
         def experimental_method?(owner)

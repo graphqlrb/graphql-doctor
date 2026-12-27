@@ -19,7 +19,7 @@ module GraphQL
             ResolverMethodPresence.new(@source_index, @config),
             ArgumentKeywordMatch.new(@source_index, @config)
           ]
-          diagnostics = @correlation.matched.flat_map do |field|
+          diagnostics = @correlation.matched.flat_map { |field| implementations(field) }.flat_map do |field|
             checks.flat_map { |check| check.call(field) }
           end
           diagnostics.concat(source_only_diagnostics)
@@ -29,6 +29,15 @@ module GraphQL
         end
 
         private
+
+        def implementations(field)
+          items = field.runtime["implementations"]
+          return [field] unless items
+
+          items.map do |item|
+            Correlation::CorrelatedField.new(source: field.source, runtime: field.runtime.merge(item), status: field.status)
+          end
+        end
 
         def source_only_diagnostics
           return [] unless @config.check_enabled?("GQLD102")

@@ -6,6 +6,8 @@ module GraphQL
   module Doctor
     module Runtime
       module Dump
+        CALLBACKS = %w[ready? authorized? subscribe update].freeze
+
         module_function
 
         def write(runtime_ir, io)
@@ -52,9 +54,19 @@ module GraphQL
 
           arguments = field.fetch("arguments", [])
           validate_field_collections(arguments, field.fetch("extras", []), field.fetch("extensions", []))
-          return if arguments.all? { |argument| valid_argument?(argument) }
+          raise Error, "Schema dump argument is invalid" unless arguments.all? { |argument| valid_argument?(argument) }
 
-          raise Error, "Schema dump argument is invalid"
+          validate_implementations(field)
+        end
+
+        def validate_implementations(field)
+          implementations = field.fetch("implementations", [])
+          unless implementations.is_a?(Array) && implementations.all? { |item| item.is_a?(Hash) && optional_string?(item, "receiver") }
+            raise Error, "Schema dump implementations are invalid"
+          end
+
+          own = field.except("implementations")
+          implementations.each { |item| validate_field(own.merge(item.except("implementations"))) }
         end
 
         def validate_field_values(field)
@@ -106,13 +118,13 @@ module GraphQL
 
         def callback_locations?(field)
           callbacks = field.fetch("callback_source_locations", {})
-          callbacks.is_a?(Hash) && callbacks.keys.all? { |name| %w[ready? authorized?].include?(name) } &&
+          callbacks.is_a?(Hash) && (callbacks.keys - CALLBACKS).empty? &&
             callbacks.values.all? { |location| source_location?(location) }
         end
 
         def callback_signatures?(field)
           callbacks = field.fetch("callback_signatures", {})
-          callbacks.is_a?(Hash) && callbacks.keys.all? { |name| %w[ready? authorized?].include?(name) } &&
+          callbacks.is_a?(Hash) && (callbacks.keys - CALLBACKS).empty? &&
             callbacks.values.all? { |signature| method_signature?(signature) }
         end
 
