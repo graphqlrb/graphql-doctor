@@ -54,18 +54,21 @@ module GraphQL
           resolver_owner = field.resolver || owner
           resolver_method = field.resolver ? field.resolver.resolve_method : field.resolver_method
           source_options = source_field_options(owner.name, field.graphql_name)
+          # A mutation returns a Hash, from which its payload fields are read.
+          payload_key = field.method_sym if owner < GraphQL::Schema::Mutation
           object_class = underlying_object_class(owner)
           {
             "graphql_name" => field.graphql_name,
             "owner" => owner.name,
             "method_sym" => field.method_sym.to_s,
             "resolver_method" => resolver_method.to_s,
-            "hash_key" => json_value(configured_hash_key(member_value(field, :hash_key)) || source_options[:hash_key]),
+            "hash_key" => json_value(configured_hash_key(member_value(field, :hash_key)) || source_options[:hash_key] || payload_key),
             "dig_keys" => json_value(member_value(field, :dig_keys) || source_options[:dig]),
             "resolver_class" => field.resolver&.name,
             "type" => field.type.to_type_signature,
             "extras" => (field.extras - field.extensions.flat_map { |extension| extension.added_extras.to_a }).map(&:to_s),
             "extensions" => field.extensions.map { |extension| extension.class.name },
+            "extension_resolves" => field.extensions.any? { |extension| custom_resolve?(extension) },
             **method_metadata(resolver_owner, resolver_method, field.resolver),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
@@ -161,6 +164,7 @@ module GraphQL
             "required_keywords" => parameters.filter_map { |kind, key| key.to_s if kind == :keyreq },
             "optional_keywords" => parameters.filter_map { |kind, key| key.to_s if kind == :key },
             "accepts_keyword_rest" => parameters.any? { |kind, _key| kind == :keyrest },
+            "forbids_keywords" => parameters.any? { |kind, _key| kind == :nokey },
             "required_positionals" => parameters.count { |kind, _key| kind == :req },
             "optional_positionals" => parameters.count { |kind, _key| kind == :opt },
             "accepts_positional_rest" => parameters.any? { |kind, _key| kind == :rest }
@@ -183,6 +187,10 @@ module GraphQL
           # GraphQL-Ruby removes them, like the extras that an extension adds, before it calls the resolver.
           connection = field.extensions.any?(GraphQL::Schema::Field::ConnectionExtension)
           field.arguments.values.reject { |argument| connection && CONNECTION_KEYWORDS.include?(argument.keyword) }
+        end
+
+        def custom_resolve?(extension)
+          !extension.method(:resolve).owner.name.to_s.start_with?("GraphQL::Schema::")
         end
 
         def orphan_members

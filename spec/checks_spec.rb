@@ -113,6 +113,28 @@ RSpec.describe GraphQL::Doctor::Checks do
     )
   end
 
+  it "accepts methods that receive the keywords as one Hash" do
+    source = source_index(<<~RUBY)
+      class Query
+        field :optional, String
+        def optional(args = {}); end
+        field :rest, String
+        def rest(*args); end
+        field :mixed, String
+        def mixed(args = {}, other: nil); end
+        field :none, String
+        def none(args = {}, **nil); end
+      end
+    RUBY
+    fields = %i[optional rest mixed none].map do |name|
+      field(owner: "Query", name: name, extras: [:path], arguments: [argument(name: :term, required: false)])
+    end
+
+    expect(diagnostics(source, runtime(fields)).map { |item| [item.code, item.message[/#\w+/]] }).to contain_exactly(
+      ["GQLD301", "#mixed"], ["GQLD306", "#mixed"], ["GQLD301", "#none"], ["GQLD306", "#none"]
+    )
+  end
+
   it "uses runtime visibility while preserving the source method location" do
     source = source_index(<<~RUBY)
       class Resolver

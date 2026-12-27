@@ -92,7 +92,7 @@ module GraphQL
             optional_keywords: signature.fetch("optional_keywords").map(&:to_sym),
             keyword_defaults: {},
             accepts_keyword_rest: signature.fetch("accepts_keyword_rest"),
-            forbids_keywords: false,
+            forbids_keywords: signature.fetch("forbids_keywords", false),
             positionals: [],
             location: location,
             parameter_locations: parameter_locations,

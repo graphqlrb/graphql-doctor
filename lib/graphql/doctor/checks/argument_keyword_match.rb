@@ -26,21 +26,23 @@ module GraphQL
         def expected_keywords(field)
           always = []
           maybe = []
+          added = []
           field.runtime.fetch("arguments", []).each do |argument|
             source = source_argument(field, argument)
             present = argument.fetch("required", argument["non_null"]) || argument["has_default"] ||
                       source&.required == :nullable
             (present ? always : maybe) << argument["keyword"].to_sym
+            added << argument["keyword"].to_sym if field.runtime["extension_resolves"] && !source
           end
-          {always: always, maybe: maybe, extras: field.runtime.fetch("extras", []).map(&:to_sym)}
+          {always: always, maybe: maybe, added: added, extras: field.runtime.fetch("extras", []).map(&:to_sym)}
         end
 
         def argument_diagnostics(field, method, expected)
           accepted = method.required_keywords + method.optional_keywords
           expected_arguments = expected[:always] + expected[:maybe]
           diagnostics = []
-          unless method.accepts_keyword_rest
-            (expected_arguments - accepted).each do |keyword|
+          unless accepts_any_keyword?(method)
+            (expected_arguments - expected[:added] - accepted).each do |keyword|
               diagnostics << missing_keyword(field, method, keyword)
             end
             (method.required_keywords - expected_arguments - expected[:extras]).each do |keyword|
@@ -60,7 +62,7 @@ module GraphQL
         end
 
         def extra_diagnostics(field, method, extras)
-          return [] if method.accepts_keyword_rest
+          return [] if accepts_any_keyword?(method)
 
           accepted = method.required_keywords + method.optional_keywords
           (extras - accepted).filter_map do |extra|
@@ -136,7 +138,7 @@ module GraphQL
 
             accepted = method.required_keywords + method.optional_keywords
             expected_keywords = expected[:always] + expected[:maybe] + expected[:extras]
-            missing = method.accepts_keyword_rest ? [] : expected_keywords - accepted
+            missing = accepts_any_keyword?(method) ? [] : expected_keywords - accepted
             invalid_optional = expected[:maybe] & method.required_keywords
             unexpected = method.required_keywords - expected_keywords
             required_positionals = method.required_positionals || 0
@@ -149,6 +151,15 @@ module GraphQL
               fingerprint: fingerprint(field, "GQLD307", name)
             )
           end
+        end
+
+        # Ruby passes keywords as one Hash to a method that declares none.
+        def accepts_any_keyword?(method)
+          method.accepts_keyword_rest || (
+            !method.forbids_keywords && (method.required_keywords + method.optional_keywords).empty? &&
+            method.required_positionals.to_i.zero? &&
+            (method.optional_positionals.to_i.positive? || method.accepts_positional_rest)
+          )
         end
 
         def accepts_positionals?(method, count)

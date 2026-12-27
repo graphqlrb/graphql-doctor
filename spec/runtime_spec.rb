@@ -229,6 +229,14 @@ RSpec.describe GraphQL::Doctor::Runtime do
           def resolve(object:, arguments:, **) = yield(object, arguments)
         end
 
+        class Limit < GraphQL::Schema::FieldExtension
+          def apply = field.argument(:limit, Integer, required: false)
+
+          def resolve(object:, arguments:, **)
+            yield(object, arguments.except(:limit), arguments[:limit])
+          end
+        end
+
         class Item < GraphQL::Schema::Object
           field :name, String
           def name = "item"
@@ -247,10 +255,25 @@ RSpec.describe GraphQL::Doctor::Runtime do
             argument :term, String, required: false
           end
           def broken = []
+
+          field :limited, [String], extensions: [Limit] do
+            argument :skipped, Integer, required: false
+          end
+          def limited = %w[a b]
+        end
+
+        class Rename < GraphQL::Schema::Mutation
+          field :name, String
+          def resolve = {name: "new"}
+        end
+
+        class Mutation < GraphQL::Schema::Object
+          field :rename, mutation: Rename
         end
 
         class Schema < GraphQL::Schema
           query Query
+          mutation Mutation
         end
       end
     RUBY
@@ -264,7 +287,10 @@ RSpec.describe GraphQL::Doctor::Runtime do
     correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
     result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
 
-    expect(result.map(&:message)).to contain_exactly("GraphQL keyword `term:` is not accepted by `#broken`")
+    expect(result.map(&:message)).to contain_exactly(
+      "GraphQL keyword `term:` is not accepted by `#broken`",
+      "GraphQL keyword `skipped:` is not accepted by `#limited`"
+    )
     response = ExtensionFixture::Schema.execute("{ loud items(first: 1) { nodes { name } } }").to_h
     expect(response).to eq("data" => {"loud" => "loud", "items" => {"nodes" => [{"name" => "item"}]}})
   end
