@@ -7,6 +7,7 @@ module GraphQL
     module Runtime
       class Reflector
         OWNER_PREPARE_VERSION = Gem::Version.new("2.1.8")
+        CONNECTION_KEYWORDS = %i[first last before after].freeze
 
         def initialize(schema, source_index: nil, abstract_classes: [])
           @schema = schema
@@ -63,7 +64,7 @@ module GraphQL
             "dig_keys" => json_value(member_value(field, :dig_keys) || source_options[:dig]),
             "resolver_class" => field.resolver&.name,
             "type" => field.type.to_type_signature,
-            "extras" => field.extras.map(&:to_s),
+            "extras" => (field.extras - field.extensions.flat_map { |extension| extension.added_extras.to_a }).map(&:to_s),
             "extensions" => field.extensions.map { |extension| extension.class.name },
             **method_metadata(resolver_owner, resolver_method, field.resolver),
             "underlying_object_class" => object_class&.name,
@@ -179,7 +180,9 @@ module GraphQL
             return resolver.all_argument_definitions.reject { |argument| argument.keyword == :client_mutation_id }
           end
 
-          field.arguments.values
+          # GraphQL-Ruby removes them, like the extras that an extension adds, before it calls the resolver.
+          connection = field.extensions.any?(GraphQL::Schema::Field::ConnectionExtension)
+          field.arguments.values.reject { |argument| connection && CONNECTION_KEYWORDS.include?(argument.keyword) }
         end
 
         def orphan_members

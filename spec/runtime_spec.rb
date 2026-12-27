@@ -221,6 +221,54 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(field.fetch("arguments").first["prepare_method_valid"]).to be(false)
   end
 
+  it "does not expect resolvers to take what extensions consume" do
+    source_text = <<~RUBY
+      module ExtensionFixture
+        class Loud < GraphQL::Schema::FieldExtension
+          extras [:path]
+          def resolve(object:, arguments:, **) = yield(object, arguments)
+        end
+
+        class Item < GraphQL::Schema::Object
+          field :name, String
+          def name = "item"
+        end
+
+        class Query < GraphQL::Schema::Object
+          field :items, Item.connection_type do
+            argument :term, String, required: false
+          end
+          def items(term: "any") = [term]
+
+          field :loud, String, extensions: [Loud]
+          def loud = "loud"
+
+          field :broken, Item.connection_type do
+            argument :term, String, required: false
+          end
+          def broken = []
+        end
+
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+    source = Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), source_text)
+      local_config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      GraphQL::Doctor::Source::Loader.new(root: directory, config: local_config, cache: false).load
+    end
+    Object.class_eval(source_text)
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(ExtensionFixture::Schema).call
+    correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+    result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+
+    expect(result.map(&:message)).to contain_exactly("GraphQL keyword `term:` is not accepted by `#broken`")
+    response = ExtensionFixture::Schema.execute("{ loud items(first: 1) { nodes { name } } }").to_h
+    expect(response).to eq("data" => {"loud" => "loud", "items" => {"nodes" => [{"name" => "item"}]}})
+  end
+
   it "checks inherited runtime signatures when their source is excluded" do
     source_text = <<~RUBY
       module ExternalSignatureFixture
