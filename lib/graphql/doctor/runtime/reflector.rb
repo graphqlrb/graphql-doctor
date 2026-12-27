@@ -139,7 +139,14 @@ module GraphQL
         def callback_methods(resolver)
           return {} unless resolver
 
-          %i[ready? authorized?].to_h { |name| [name.to_s, instance_method(resolver, name)] }.compact
+          names = %i[ready? authorized?]
+          names += %i[subscribe update] if calls_subscription_hooks?(resolver)
+          names.to_h { |name| [name.to_s, instance_method(resolver, name)] }.compact
+        end
+
+        def calls_subscription_hooks?(resolver)
+          resolver < GraphQL::Schema::Subscription &&
+            resolver.instance_method(:resolve).owner == GraphQL::Schema::Subscription
         end
 
         def method_metadata(owner, name, resolver_class)

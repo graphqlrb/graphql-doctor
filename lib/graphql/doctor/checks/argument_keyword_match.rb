@@ -126,7 +126,7 @@ module GraphQL
 
           locations = field.runtime.fetch("callback_source_locations", {})
           signatures = field.runtime.fetch("callback_signatures", {})
-          %i[ready? authorized?].filter_map do |name|
+          (%i[ready? authorized?] | locations.keys.map(&:to_sym)).filter_map do |name|
             method = reflected_method(
               owner,
               name,

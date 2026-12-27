@@ -31,7 +31,7 @@
 - Maps runtime fields and arguments back to exact Ruby source locations
 - Checks resolver method existence and visibility
 - Verifies keywords after `loads:`, `as:`, `extras:`, defaults, and nullability
-- Validates `prepare:`, `ready?`, `authorized?`, and opt-in execution callbacks
+- Validates `prepare:`, `ready?`, `authorized?`, `subscribe` and `update` of subscriptions, and opt-in execution callbacks
 - Finds unregistered resolver and mutation classes
 - Reports as text, JSON, SARIF, or GitHub Actions annotations
 - Supports schema dumps for CI jobs that cannot boot the application

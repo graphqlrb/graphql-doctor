@@ -295,6 +295,73 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(response).to eq("data" => {"loud" => "loud", "items" => {"nodes" => [{"name" => "item"}]}})
   end
 
+  it "checks the subscribe and update methods of subscriptions" do
+    source_text = <<~RUBY
+      module SubscriptionFixture
+        class Base < GraphQL::Schema::Subscription
+          argument :id, String
+          field :name, String
+        end
+
+        class BadUpdate < Base
+          def subscribe(id:) = {name: id}
+          def update(name:) = {name: name}
+        end
+
+        class BadSubscribe < Base
+          def subscribe = {name: "x"}
+        end
+
+        class Good < Base
+          def update(**) = {name: "x"}
+        end
+
+        class OwnResolve < Base
+          def resolve(id:) = {name: id}
+          def update(name:) = {name: name}
+        end
+
+        class Rename < GraphQL::Schema::Mutation
+          argument :id, String
+          field :name, String
+          def resolve(id:) = update(id)
+          def update(name) = {name: name}
+        end
+
+        class Subscription < GraphQL::Schema::Object
+          field :bad_update, subscription: BadUpdate
+          field :bad_subscribe, subscription: BadSubscribe
+          field :good, subscription: Good
+          field :own_resolve, subscription: OwnResolve
+        end
+
+        class Query < GraphQL::Schema::Object
+          field :name, String, hash_key: :name
+          field :rename, mutation: Rename
+        end
+
+        class Schema < GraphQL::Schema
+          query Query
+          subscription Subscription
+        end
+      end
+    RUBY
+    source = Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), source_text)
+      local_config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      GraphQL::Doctor::Source::Loader.new(root: directory, config: local_config, cache: false).load
+    end
+    Object.class_eval(source_text)
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(SubscriptionFixture::Schema).call
+    correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+    result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+
+    expect(result.map { |diagnostic| [diagnostic.code, diagnostic.message[/`(.*)`/, 1]] }).to contain_exactly(
+      ["GQLD307", "SubscriptionFixture::BadUpdate#update"],
+      ["GQLD307", "SubscriptionFixture::BadSubscribe#subscribe"]
+    )
+  end
+
   it "checks inherited runtime signatures when their source is excluded" do
     source_text = <<~RUBY
       module ExternalSignatureFixture
