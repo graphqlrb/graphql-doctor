@@ -41,7 +41,7 @@ module GraphQL
           diagnostic(
             "GQLD201",
             "`#{owner}##{name}` is not called, because `Execution::Next` is the default of the schema; " \
-            "add `resolve_legacy_instance_method: true` to call it",
+            "move it to a class method with `resolve_each: true`, or add `resolve_legacy_instance_method: true` for now",
             field.source.definition_location,
             fingerprint: fingerprint(field, "GQLD201")
           )
