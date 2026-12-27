@@ -34,23 +34,22 @@ module GraphQL
         private
 
         def correlate
-          remaining = @source_index.fields.dup
+          remaining = @source_index.fields.group_by(&:owner)
           correlations = @runtime_fields.map do |runtime|
-            source = find_source(remaining, runtime)
-            remaining.delete(source) if source
+            sources = remaining.fetch(runtime["owner"], [])
+            source = find_source(sources, runtime)
+            sources.delete(source) if source
             CorrelatedField.new(source: source, runtime: runtime, status: source ? :matched : :runtime_only)
           end
-          correlations + remaining.map do |source|
+          unmatched = remaining.values.flatten(1).to_h { |source| [source.object_id, true] }
+          correlations + @source_index.fields.select { |source| unmatched.key?(source.object_id) }.map do |source|
             CorrelatedField.new(source: source, runtime: nil, status: :source_only)
           end
         end
 
         def find_source(sources, runtime)
-          sources.find do |source|
-            source.owner == runtime["owner"] && source.ruby_name.to_s == runtime["method_sym"]
-          end || sources.find do |source|
-            source.owner == runtime["owner"] && source.graphql_name == runtime["graphql_name"]
-          end
+          sources.find { |source| source.ruby_name.to_s == runtime["method_sym"] } ||
+            sources.find { |source| source.graphql_name == runtime["graphql_name"] }
         end
       end
     end

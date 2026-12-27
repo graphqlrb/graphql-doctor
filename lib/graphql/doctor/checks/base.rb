@@ -36,17 +36,23 @@ module GraphQL
         end
 
         def find_method(owner, name, source_location: nil)
-          method_at(source_location, name: name, singleton: false) ||
-            @source_index.method_definitions.reverse_each.find do |method|
-              method.owner == owner && method.name == name.to_sym && !method.singleton
-            end
+          method_at(source_location, name: name, singleton: false) || methods_by_name[[owner, name.to_sym, false]]
         end
 
         def find_singleton_method(owner, name, source_location: nil)
-          method_at(source_location, name: name, singleton: true) ||
-            @source_index.method_definitions.reverse_each.find do |method|
-              method.owner == owner && method.name == name.to_sym && method.singleton
-            end
+          method_at(source_location, name: name, singleton: true) || methods_by_name[[owner, name.to_sym, true]]
+        end
+
+        def methods_by_name
+          @methods_by_name ||= @source_index.method_definitions.to_h do |method|
+            [[method.owner, method.name, method.singleton ? true : false], method]
+          end
+        end
+
+        def methods_by_line
+          @methods_by_line ||= @source_index.method_definitions.select(&:location).group_by do |method|
+            [File.basename(method.location.path.tr("\\", "/")), method.location.start_line]
+          end
         end
 
         def method_target(field)
@@ -109,10 +115,10 @@ module GraphQL
           path, line = source_location
           return unless path && line
 
-          @source_index.method_definitions.find do |method|
-            location = method.location
-            method.name == name.to_sym && method.singleton == singleton && location && location.start_line == line &&
-              path.tr("\\", "/").end_with?(location.path.tr("\\", "/"))
+          path = path.tr("\\", "/")
+          methods_by_line[[File.basename(path), line]]&.find do |method|
+            method.name == name.to_sym && method.singleton == singleton &&
+              path.end_with?(method.location.path.tr("\\", "/"))
           end
         end
       end

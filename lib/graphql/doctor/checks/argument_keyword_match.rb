@@ -276,14 +276,16 @@ module GraphQL
         def source_argument(field, runtime_argument)
           candidates = field.source.arguments
           if field.runtime["resolver_class"]
-            candidates += @source_index.arguments.select do |argument|
-              argument.owner == field.runtime["resolver_class"] && argument.field_name.nil?
-            end
+            candidates += resolver_arguments.fetch(field.runtime["resolver_class"], [])
           end
           candidates.find do |argument|
             argument.graphql_name == runtime_argument["graphql_name"] ||
               argument.ruby_name.to_s == runtime_argument["keyword"]
           end
+        end
+
+        def resolver_arguments
+          @resolver_arguments ||= @source_index.arguments.select { |argument| argument.field_name.nil? }.group_by(&:owner)
         end
 
         def runtime_argument_source(field, keyword)

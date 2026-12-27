@@ -258,10 +258,8 @@ module GraphQL
         def source_field_options(owner, graphql_name)
           return {} unless @source_index
 
-          field = @source_index.fields.find do |definition|
-            definition.owner == owner && definition.graphql_name == graphql_name
-          end
-          field ? field.options : {}
+          @source_fields ||= @source_index.fields.reverse.to_h { |field| [[field.owner, field.graphql_name], field] }
+          @source_fields[[owner, graphql_name]]&.options || {}
         end
 
         def member_value(member, name)
