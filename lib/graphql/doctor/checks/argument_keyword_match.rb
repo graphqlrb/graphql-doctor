@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "set"
 require_relative "base"
 
 module GraphQL
@@ -43,6 +44,8 @@ module GraphQL
 
         def extension_diagnostics(field)
           field.runtime.fetch("extension_methods", []).filter_map do |item|
+            next unless extensions_checked.add?(item.values_at("owner", "name"))
+
             method = reflected_method(
               item["owner"],
               item["name"].to_sym,
@@ -61,6 +64,9 @@ module GraphQL
             )
           end
         end
+
+        # Every field can have the same extension, for example one that a gem adds to all mutations.
+        def extensions_checked = @extensions_checked ||= Set.new
 
         def ignored_diagnostics(field)
           field.runtime.fetch("arguments", []).flat_map do |argument|

@@ -735,6 +735,29 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
   end
 
+  it "reports an extension of a gem once and not for every field" do
+    stub_const("GemExtension", Class.new(GraphQL::Schema::FieldExtension) { def resolve(object:, other:) = yield(object, other) })
+    code = <<~RUBY
+      class SharedExtensionQuery < GraphQL::Schema::Object
+        field(:a, String, hash_key: :a, extensions: [GemExtension])
+        field(:b, String, hash_key: :b, extensions: [GemExtension])
+      end
+    RUBY
+    result = Dir.mktmpdir do |directory|
+      path = File.join(directory, "shared_extension.rb")
+      File.write(path, code)
+      load path
+      schema = stub_const("SharedExtensionSchema", Class.new(GraphQL::Schema) { query SharedExtensionQuery })
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      source = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load
+      runtime = GraphQL::Doctor::Runtime::Reflector.new(schema, source_index: source).call
+      correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+      GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+    end
+
+    expect(result.map { |item| [item.code, item.location.start_line] }).to eq([["GQLD307", 2]])
+  end
+
   it "checks fields that helpers, loops and conditions define" do
     code = <<~RUBY
       module HelperContracts
