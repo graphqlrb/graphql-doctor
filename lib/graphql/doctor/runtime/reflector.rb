@@ -7,6 +7,7 @@ module GraphQL
     module Runtime
       class Reflector
         OWNER_PREPARE_VERSION = Gem::Version.new("2.1.8")
+        RESOLVE_CALLERS = %i[resolve_with_support call_resolve call].freeze
         CONNECTION_KEYWORDS = %i[first last before after].freeze
         # What `Execution::Next` passes to the class methods of a field before its arguments.
         CLASS_METHOD_POSITIONALS = {
@@ -242,7 +243,7 @@ module GraphQL
         end
 
         def method_metadata(owner, name, resolver_class)
-          resolver = instance_method(owner, name)
+          resolver = instance_method(owner, name) unless resolver_class && name == :resolve && !resolves?(resolver_class)
           callbacks = callback_methods(resolver_class)
           {
             "resolver_source_location" => resolver&.source_location,
@@ -322,7 +323,7 @@ module GraphQL
             next if definition.confidence == :dynamic
             next unless resolver_namespace?(definition.owner)
             next unless resolver_class?(definition.owner)
-            next unless resolves?(definition.owner)
+            next unless resolves?(constantize(definition.owner))
 
             definition.owner
           end
@@ -338,9 +339,10 @@ module GraphQL
           false
         end
 
-        # Without a method of its own, such as in the base classes of GraphQL-Ruby's generators, it only raises.
-        def resolves?(name)
-          constantize(name).instance_method(:resolve).owner != GraphQL::Schema::Resolver
+        # GraphQL-Ruby's own `resolve` only raises. A class may instead override one of the methods that call it.
+        def resolves?(resolver)
+          resolver.instance_method(:resolve).owner != GraphQL::Schema::Resolver ||
+            RESOLVE_CALLERS.any? { |name| (method = instance_method(resolver, name)) && !built_in?(method.owner) }
         end
 
         def resolver_namespace?(name)

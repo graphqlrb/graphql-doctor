@@ -846,6 +846,55 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(runtime["orphan_members"]).to eq(["Mutations::Forgotten"])
   end
 
+  it "reports fields whose resolver or mutation has no resolve method" do
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "schema.rb"), <<~RUBY)
+        module Unresolved
+          class Base < GraphQL::Schema::Mutation
+            field :ok, Boolean
+          end
+          class Forgotten < Base; end
+          class Inherited < Class.new(Base) { def resolve = { ok: true } }; end
+          class Supported < Base
+            def resolve_with_support(**) = { ok: true }
+          end
+          class Named < GraphQL::Schema::Resolver
+            type String, null: true
+            resolve_method :fetch
+            def fetch = "x"
+          end
+          class Added < GraphQL::Schema::Subscription
+            field :ok, Boolean
+          end
+          class Query < GraphQL::Schema::Object
+            field :named, resolver: Named
+          end
+          class Mutation < GraphQL::Schema::Object
+            field :forgotten, mutation: Forgotten
+            field :inherited, mutation: Inherited
+            field :supported, mutation: Supported
+          end
+          class Subscription < GraphQL::Schema::Object
+            field :added, subscription: Added
+          end
+          class Schema < GraphQL::Schema
+            query Query
+            mutation Mutation
+            subscription Subscription
+          end
+        end
+      RUBY
+      config = GraphQL::Doctor::Config.new(
+        "schema" => "Unresolved::Schema", "require" => "schema.rb", "include" => ["schema.rb"]
+      )
+
+      errors = GraphQL::Doctor::Runner.new(config: config, root: directory, cache: false).check.diagnostics
+                                      .select { |diagnostic| diagnostic.severity == "error" }
+      expect(errors.map { |diagnostic| [diagnostic.code, diagnostic.message] })
+        .to eq([["GQLD202", "Resolver method `Unresolved::Forgotten#resolve` does not exist"]])
+    end
+  end
+
   it "round-trips versioned schema dumps" do
     runtime = GraphQL::Doctor::Runtime::Reflector.new(DummySchema).call
     Dir.mktmpdir do |directory|
