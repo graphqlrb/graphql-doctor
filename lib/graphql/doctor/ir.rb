@@ -22,7 +22,6 @@ module GraphQL
         keyword_init: true
       )
       InterfaceImplementation = Struct.new(:owner, :interface, :location, keyword_init: true)
-      MutationRegistration = Struct.new(:owner, :mutation, :location, keyword_init: true)
       DynamicDefinition = Struct.new(:owner, :kind, :reason, :location, keyword_init: true)
       SourceComment = Struct.new(:text, :location, keyword_init: true)
     end

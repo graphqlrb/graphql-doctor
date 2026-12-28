@@ -672,9 +672,17 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end)
     schema = stub_const("DumpedSchema", Class.new(GraphQL::Schema) { query(query) })
 
-    fields = GraphQL::Doctor::Runtime::Reflector.new(schema).call["types"].flat_map { |type| type["fields"] }
-    methods = fields.find { |field| field["graphql_name"] == "items" }["extension_methods"]
-    expect(methods.map { |method| method.values_at("owner", "name") }).to eq([%w[DumpedAfter after_resolve]])
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(schema).call
+    items = runtime["types"].flat_map { |type| type["fields"] }.find { |field| field["graphql_name"] == "items" }
+    expect(items["extension_methods"].map { |method| method.values_at("owner", "name") }).to eq([%w[DumpedAfter after_resolve]])
+    expect(items["extensions"]).to end_with("DumpedAfter")
+
+    read = Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.json")
+      File.open(path, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(runtime, io) }
+      GraphQL::Doctor::Runtime::Dump.read(path)
+    end
+    expect(read).to eq(runtime)
   end
 
   it "reflects the classes of GraphQL-Ruby itself without the hooks of an application" do
@@ -1136,6 +1144,47 @@ RSpec.describe GraphQL::Doctor::Runtime do
     correlation = GraphQL::Doctor::Correlation::Correlator.new(GraphQL::Doctor::Source::Index.new, runtime)
 
     expect(correlation.runtime_only.map { |field| field.runtime["owner"] }).to eq(["PostType"])
+  end
+
+  it "counts a payload field that mutations inherit once" do
+    source_text = <<~RUBY
+      module InheritedPayload
+        class Base < GraphQL::Schema::Mutation
+          field :errors, [String], null: false
+        end
+        class Create < Base
+          field :id, GraphQL::Types::ID
+          def resolve = {id: 1, errors: []}
+        end
+        class Update < Base
+          field :id, GraphQL::Types::ID
+          def resolve = {id: 1, errors: []}
+        end
+        class Mutation < GraphQL::Schema::Object
+          field :create, mutation: Create
+          field :update, mutation: Update
+        end
+        class Query < GraphQL::Schema::Object
+          field :a, String
+        end
+        class Schema < GraphQL::Schema
+          query Query
+          mutation Mutation
+        end
+      end
+    RUBY
+    source = Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.rb")
+      File.write(path, source_text)
+      load path
+      GraphQL::Doctor::Source::Loader.new(root: directory, cache: false).load(["schema.rb"])
+    end
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(InheritedPayload::Schema, source_index: source).call
+    correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+
+    expect(correlation.runtime_only).to be_empty
+    expect(correlation.matched.map { |field| [field.runtime["owner"], field.runtime["graphql_name"]].join(".") }.sort)
+      .to eq(%w[Base.errors Create.id Mutation.create Mutation.update Query.a Update.id].map { |name| "InheritedPayload::#{name}" })
   end
 
   it "checks inherited runtime signatures when their source is excluded" do

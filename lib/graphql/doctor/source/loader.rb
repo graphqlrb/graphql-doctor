@@ -110,35 +110,28 @@ module GraphQL
         end
 
         def parse_uncached(path, source = nil)
+          relative_path = path.delete_prefix("#{@root}/")
           source ||= File.binread(path)
           result = Prism.parse(source)
-          relative_path = path.delete_prefix("#{@root}/")
           return parse_failure(relative_path, result) if result.failure?
 
           visitor = FileVisitor.new(path: relative_path, source: source, comments: result.comments)
           visitor.visit(result.value)
           visitor.index
         rescue SystemCallError => e
-          Index.new(diagnostics: [diagnostic("GQLD104", e.message, path, 1, 0)])
+          location = Location.new(path: relative_path, start_line: 1, end_line: 1, start_column: 0, end_column: 1, start_offset: 0, end_offset: 1)
+          Index.new(diagnostics: [diagnostic(e.message, location)])
         end
 
         def parse_failure(path, result)
           diagnostics = result.errors.map do |error|
-            diagnostic("GQLD104", error.message, path, error.location.start_line, error.location.start_column)
+            diagnostic(error.message, Location.from_prism(path, error.location))
           end
           Index.new(diagnostics: diagnostics)
         end
 
-        def diagnostic(code, message, path, line, column)
-          Diagnostic.new(
-            code: code,
-            severity: "error",
-            message: message,
-            location: Location.new(
-              path: path, start_line: line, end_line: line, start_column: column,
-              end_column: column + 1, start_offset: 0, end_offset: 1
-            )
-          )
+        def diagnostic(message, location)
+          Diagnostic.new(code: "GQLD104", severity: "error", message: message, location: location)
         end
       end
     end

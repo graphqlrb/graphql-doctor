@@ -197,6 +197,7 @@ RSpec.describe GraphQL::Doctor::Source do
 
     range = parse("class Broken\n  )\nend\n").diagnostics.first.location
     expect([range.start_line, range.start_column, range.end_line, range.end_column]).to eq([2, 2, 2, 3])
+    expect([range.start_offset, range.end_offset]).to eq([15, 16])
   end
 
   it "reports files that it cannot read" do
@@ -208,8 +209,8 @@ RSpec.describe GraphQL::Doctor::Source do
 
       [true, false].each do |cache|
         result = GraphQL::Doctor::Source::Loader.new(root: directory, cache: cache).load([path]).diagnostics
-        expect(result.map { |item| [item.code, item.severity, item.location.start_line, item.location.start_column] })
-          .to eq([["GQLD104", "error", 1, 0]])
+        expect(result.map { |item| [item.code, item.severity, *item.location.to_h.values] })
+          .to eq([["GQLD104", "error", "schema.rb", 1, 1, 0, 1, 0, 1]])
       end
     end
   end
@@ -256,6 +257,29 @@ RSpec.describe GraphQL::Doctor::Source do
       expect(warm.fields.first.options).to include(hash_key: :name, extras: [:lookahead])
       expect(warm.method_definitions.first.positionals).to eq(%i[value context])
       expect(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).length).to eq(1)
+    end
+  end
+
+  it "reads bytes that are not text in comments and strings" do
+    Dir.mktmpdir do |directory|
+      %w[a b].each do |name|
+        File.binwrite(File.join(directory, "#{name}.rb"), <<~RUBY.b)
+          class #{name.upcase}
+            field :a, String do # caf\xE9
+              argument :b, String, default_value: "\\xFF"
+            end
+          end
+        RUBY
+      end
+      [[1, true], [2, true], [1, false], [2, false]].each do |jobs, cache|
+        2.times do
+          index = GraphQL::Doctor::Source::Loader.new(root: directory, cache: cache).load(["a.rb", "b.rb"], jobs: jobs)
+          expect(index.comments.map(&:text)).to eq(["# caf\uFFFD"] * 2)
+          expect(index.fields.map { |field| field.arguments.first.default_value }).to eq(["\uFFFD"] * 2)
+          expect(GraphQL::Doctor::Suppression.filter(index.diagnostics, index.comments)).to be_empty
+        end
+      end
+      expect(Dir.glob(File.join(directory, ".graphql-doctor/cache/*.json")).length).to eq(2)
     end
   end
 

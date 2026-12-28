@@ -37,7 +37,7 @@ module GraphQL
             next unless reflectable_type?(type)
 
             fields = (type.respond_to?(:fields) ? type.fields.values : []).filter_map do |field|
-              reflect_field(field) if owned_field?(field, type) || first_heir?(field, type)
+              reflect_field(field) if field.owner == type || first_heir?(field, type)
             end
             next if fields.empty? && built_in?(type)
 
@@ -114,7 +114,7 @@ module GraphQL
             "resolver_class" => field.resolver&.name,
             "type" => field.type.to_type_signature,
             "extras" => (field.extras - field.extensions.flat_map { |extension| extension.added_extras.to_a }).map(&:to_s),
-            "extensions" => field.extensions.map { |extension| extension.class.name },
+            "extensions" => field.extensions.filter_map { |extension| extension.class.name },
             "extension_resolves" => field.extensions.any? { |extension| custom_resolve?(extension) },
             "extension_methods" => extension_methods(field),
             **method_metadata(resolver_owner, resolver_method, field.resolver),
@@ -217,10 +217,7 @@ module GraphQL
         end
 
         def required_nullable?(argument)
-          owner = argument.owner
-          return false unless owner.respond_to?(:validators)
-
-          owner.validators.any? do |validator|
+          argument.owner.validators.any? do |validator|
             next false unless validator.is_a?(GraphQL::Schema::Validator::RequiredValidator)
 
             names = Array(validator.instance_variable_get(:@one_of))
@@ -371,8 +368,6 @@ module GraphQL
 
           parent = constantize(name)
           candidates.any? { |candidate| candidate != name && constantize(candidate) < parent }
-        rescue NameError
-          false
         end
 
         def constantize(name)
@@ -457,12 +452,6 @@ module GraphQL
 
         def reflectable_type?(type)
           supported_type?(type) && !type.graphql_name.start_with?("__")
-        end
-
-        def owned_field?(field, type)
-          return true if field.owner == type
-
-          field.owner < GraphQL::Schema::Mutation && !built_in?(field.owner)
         end
       end
     end

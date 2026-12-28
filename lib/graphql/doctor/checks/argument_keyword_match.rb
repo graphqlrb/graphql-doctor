@@ -249,8 +249,7 @@ module GraphQL
 
         def accepts_positionals?(method, count)
           required = method.required_positionals || method.positionals.length
-          optional = method.optional_positionals || 0
-          required <= count && (method.accepts_positional_rest || count <= required + optional)
+          required <= count && (method.accepts_positional_rest || count <= required + method.optional_positionals.to_i)
         end
 
         def valid_prepare_method?(method, positional_count)

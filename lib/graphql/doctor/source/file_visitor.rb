@@ -290,7 +290,7 @@ module GraphQL
         def literal_value(node)
           case node
           when Prism::SymbolNode then node.unescaped.to_sym
-          when Prism::StringNode then node.unescaped
+          when Prism::StringNode then node.unescaped.scrub
           when Prism::TrueNode then true
           when Prism::FalseNode then false
           when Prism::NilNode then nil
@@ -364,7 +364,7 @@ module GraphQL
         end
 
         def source_comment(comment)
-          IR::SourceComment.new(text: comment.slice, location: location(comment.location))
+          IR::SourceComment.new(text: comment.slice.scrub, location: location(comment.location))
         end
 
         def visit_children(node)

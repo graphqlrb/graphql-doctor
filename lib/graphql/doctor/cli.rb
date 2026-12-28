@@ -50,9 +50,6 @@ module GraphQL
         when "version"
           @out.puts(VERSION)
           0
-        when "help", "--help", "-h"
-          @out.puts(HELP)
-          0
         when "check" then check
         when "dump-schema"
           dump_schema
