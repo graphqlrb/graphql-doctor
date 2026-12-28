@@ -39,6 +39,35 @@ RSpec.describe GraphQL::Doctor::Reporters do
     expect(result.fetch("partialFingerprints")).not_to be_empty
   end
 
+  it "describes the tool and each rule once in SARIF" do
+    second = GraphQL::Doctor::Diagnostic.new(**diagnostic.to_h, location: location, message: "Missing name:\nmore")
+    other = GraphQL::Doctor::Diagnostic.new(**diagnostic.to_h, location: location, code: "GQLD303")
+    io = StringIO.new
+    described_class::Sarif.new(io: io).report([diagnostic, second, other])
+
+    expect(JSON.parse(io.string).dig("runs", 0, "tool", "driver")).to include(
+      "name" => "graphql-doctor", "version" => GraphQL::Doctor::VERSION,
+      "rules" => [
+        a_hash_including("id" => "GQLD301", "shortDescription" => {"text" => "Missing id:"}, "helpUri" => a_string_ending_with("/GQLD301.md")),
+        a_hash_including("id" => "GQLD303")
+      ]
+    )
+  end
+
+  it "keeps a SARIF fingerprint while only the message changes, if the diagnostic has one" do
+    digests = lambda do |fingerprint|
+      items = %w[first second].map do |message|
+        GraphQL::Doctor::Diagnostic.new(code: "GQLD301", severity: "error", message: message, location: location, fingerprint: fingerprint)
+      end
+      io = StringIO.new
+      described_class::Sarif.new(io: io).report(items)
+      JSON.parse(io.string).dig("runs", 0, "results").map { |result| result.dig("partialFingerprints", "primaryLocationLineHash") }
+    end
+
+    expect(digests.call("Query.user:GQLD301")).to match([/\A\h{64}\z/] * 2).and(satisfy { |digest| digest.uniq.one? })
+    expect(digests.call(nil).uniq.length).to eq(2)
+  end
+
   it "declares and emits Unicode code point columns in SARIF" do
     Dir.mktmpdir do |directory|
       path = File.join(directory, "unicode.rb")
@@ -111,6 +140,42 @@ RSpec.describe GraphQL::Doctor::Reporters do
 
     described_class::Text.new(io: io, color: false).report([item])
     expect(io.string).to eq(File.read("spec/golden/check_text.txt"))
+  end
+
+  it "colors each severity and prints notes" do
+    output = %w[error warning info].map do |severity|
+      item = GraphQL::Doctor::Diagnostic.new(
+        code: "GQLD301", severity: severity, message: "Missing id:", location: location, notes: ["Since 2.6"]
+      )
+      io = StringIO.new
+      described_class::Text.new(io: io, color: true).report([item])
+      io.string
+    end
+
+    expect(output).to eq(
+      ["\e[31merror\e[0m", "\e[33mwarning\e[0m", "\e[36minfo\e[0m"].map do |severity|
+        "app/graphql/query.rb:3:5: #{severity} GQLD301: Missing id:\n  Note: Since 2.6\n"
+      end
+    )
+  end
+
+  it "shows a line as it is in the file, with at least one caret" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "query.rb")
+      show = lambda do |content|
+        File.binwrite(path, content)
+        empty = GraphQL::Doctor::Location.new(
+          path: path, start_line: 1, end_line: 1, start_column: 2, end_column: 2, start_offset: 2, end_offset: 2
+        )
+        io = StringIO.new
+        described_class::Text.new(io: io, color: false)
+                             .report([GraphQL::Doctor::Diagnostic.new(code: "GQLD104", severity: "error", message: "broken", location: empty)])
+        io.string.lines.drop(1)
+      end
+
+      expect(show.call("class Query\r\nend\r\n")).to eq(["  class Query\n", "    ^\n"])
+      expect(show.call("")).to be_empty
+    end
   end
 end
 
