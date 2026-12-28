@@ -31,7 +31,7 @@
 - Maps runtime fields and arguments back to exact Ruby source locations
 - Checks resolver method existence and visibility, for a field of an interface or a base class in each type that has it
 - Verifies keywords after `loads:`, `as:`, `extras:`, defaults, and nullability
-- Validates `prepare:`, `ready?`, `authorized?`, `subscribe` and `update` of subscriptions, and the class methods of `resolve_static:`, `resolve_each:` and `resolve_batch:`
+- Validates `prepare:`, `ready?`, `authorized?`, `subscribe` and `update` of subscriptions, `resolve` and `after_resolve` of field extensions, and the class methods of `resolve_static:`, `resolve_each:` and `resolve_batch:`
 - Finds unregistered resolver and mutation classes
 - Reports as text, JSON, SARIF, or GitHub Actions annotations
 - Supports schema dumps for CI jobs that cannot boot the application

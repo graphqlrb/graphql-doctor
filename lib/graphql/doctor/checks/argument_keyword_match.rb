@@ -11,7 +11,7 @@ module GraphQL
 
           owner, _name, method = method_target(field)
           expected = expected_keywords(field)
-          diagnostics = class_method_diagnostics(field, expected) + ignored_diagnostics(field)
+          diagnostics = class_method_diagnostics(field, expected) + ignored_diagnostics(field) + extension_diagnostics(field)
           return diagnostics.compact unless method && !method.dynamic
 
           diagnostics.concat(argument_diagnostics(field, method, expected))
@@ -39,6 +39,27 @@ module GraphQL
             diagnostics << class_method_positionals(field, method)
           end
           diagnostics
+        end
+
+        def extension_diagnostics(field)
+          field.runtime.fetch("extension_methods", []).filter_map do |item|
+            method = reflected_method(
+              item["owner"],
+              item["name"].to_sym,
+              source_location: item["source_location"],
+              signature: item["signature"],
+              fallback_location: field.source.definition_location
+            )
+            keywords = item["keywords"].map(&:to_sym)
+            next if compatible_callback?(method, always: keywords, maybe: [], added: [], extras: [])
+
+            diagnostic(
+              "GQLD307",
+              "Extension method `#{item['owner']}##{item['name']}` must accept #{item['keywords'].map { |name| "`#{name}:`" }.join(', ')}",
+              method.location,
+              fingerprint: [item["owner"], "GQLD307", item["name"]].join(":")
+            )
+          end
         end
 
         def ignored_diagnostics(field)
@@ -182,15 +203,7 @@ module GraphQL
               fallback_location: field.source.definition_location
             )
             next unless method && !method.dynamic
-            next if takes_keywords_as_hash?(method, expected)
-
-            accepted = method.required_keywords + method.optional_keywords
-            expected_keywords = expected[:always] + expected[:maybe] + expected[:extras]
-            missing = accepts_any_keyword?(method) ? [] : expected_keywords - accepted
-            invalid_optional = expected[:maybe] & method.required_keywords
-            unexpected = method.required_keywords - expected_keywords
-            required_positionals = method.required_positionals || 0
-            next if missing.empty? && invalid_optional.empty? && unexpected.empty? && required_positionals.zero?
+            next if compatible_callback?(method, expected)
 
             diagnostic(
               "GQLD307",
@@ -199,6 +212,17 @@ module GraphQL
               fingerprint: fingerprint(field, "GQLD307", name)
             )
           end
+        end
+
+        def compatible_callback?(method, expected)
+          return true if takes_keywords_as_hash?(method, expected)
+
+          accepted = method.required_keywords + method.optional_keywords
+          expected_keywords = expected[:always] + expected[:maybe] + expected[:extras]
+          missing = accepts_any_keyword?(method) ? [] : expected_keywords - accepted
+          unexpected = method.required_keywords - expected_keywords
+          missing.empty? && unexpected.empty? && !expected[:maybe].intersect?(method.required_keywords) &&
+            method.required_positionals.to_i.zero?
         end
 
         # Ruby passes keywords as one Hash to a method that declares none, if there is at least one.

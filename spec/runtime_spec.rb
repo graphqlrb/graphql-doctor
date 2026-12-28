@@ -618,6 +618,61 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(following).to eq(%w[raw raw global raw prepared prepared])
   end
 
+  it "checks the keywords that field extensions accept" do
+    code = <<~RUBY
+      module ExtensionContracts
+        class Rest < GraphQL::Schema::FieldExtension
+          def resolve(object:, arguments:, **) = yield(object, arguments)
+          def after_resolve(value:, **) = value
+        end
+        class Renamed < GraphQL::Schema::FieldExtension
+          def resolve(object:, args:, context:) = yield(object, args)
+        end
+        class Short < GraphQL::Schema::FieldExtension
+          def after_resolve(value:) = value
+        end
+        class Query < GraphQL::Schema::Object
+          field :rest, String, extensions: [Rest]
+          field :renamed, String, extensions: [Renamed]
+          field :again, String, extensions: [Renamed]
+          field :short, String, extensions: [Short]
+          def rest = "rest"
+          def renamed = "renamed"
+          def again = "again"
+          def short = "short"
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+
+    result = Dir.mktmpdir do |directory|
+      path = File.join(directory, "extension_contracts.rb")
+      File.write(path, code)
+      load path
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      source = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load
+      dump = File.join(directory, "schema.json")
+      File.open(dump, "w") do |io|
+        GraphQL::Doctor::Runtime::Dump.write(
+          GraphQL::Doctor::Runtime::Reflector.new(ExtensionContracts::Schema, source_index: source).call, io
+        )
+      end
+      runtime = GraphQL::Doctor::Runtime::Dump.read(dump)
+      correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+      GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+    end
+
+    expect(result.map { |item| [item.code, item.message[/`([^`]+)`/, 1], item.location.start_line] }).to contain_exactly(
+      ["GQLD307", "ExtensionContracts::Renamed#resolve", 7], ["GQLD307", "ExtensionContracts::Short#after_resolve", 10]
+    )
+    expect(ExtensionContracts::Schema.execute("{ rest }", root_value: 1).to_h).to eq("data" => {"rest" => "rest"})
+    %w[renamed short].each do |field|
+      expect { ExtensionContracts::Schema.execute("{ #{field} }", root_value: 1) }.to raise_error(ArgumentError), field
+    end
+  end
+
   it "leaves the types of GraphQL-Ruby out of the coverage" do
     runtime = {"types" => [{"fields" => [
       {"owner" => "GraphQL::Types::Relay::PageInfo", "graphql_name" => "endCursor", "method_sym" => "end_cursor"},

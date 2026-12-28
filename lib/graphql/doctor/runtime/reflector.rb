@@ -115,6 +115,7 @@ module GraphQL
             "extras" => (field.extras - field.extensions.flat_map { |extension| extension.added_extras.to_a }).map(&:to_s),
             "extensions" => field.extensions.map { |extension| extension.class.name },
             "extension_resolves" => field.extensions.any? { |extension| custom_resolve?(extension) },
+            "extension_methods" => extension_methods(field),
             **method_metadata(resolver_owner, resolver_method, field.resolver),
             "underlying_object_class" => object_class&.name,
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
@@ -289,6 +290,22 @@ module GraphQL
 
         def relay_classic?(resolver)
           defined?(GraphQL::Schema::RelayClassicMutation) && resolver && resolver < GraphQL::Schema::RelayClassicMutation
+        end
+
+        # The methods of the application's extensions, with the keywords that GraphQL-Ruby passes to them.
+        def extension_methods(field)
+          many = "s" if next_by_default?
+          resolve = ["object#{many}", "arguments", "context"]
+          keywords = {resolve: resolve, after_resolve: [*resolve, "value#{many}", "memo"]}
+          field.extensions.map(&:class).uniq.product(keywords.keys).filter_map do |extension, name|
+            method = extension.instance_method(name)
+            next if extension.name.nil? || method.owner.name.to_s.start_with?("GraphQL::Schema::")
+
+            {
+              "owner" => extension.name, "name" => name.to_s, "keywords" => keywords.fetch(name),
+              "source_location" => method.source_location, "signature" => method_signature(extension, name, method)
+            }
+          end
         end
 
         def custom_resolve?(extension)
