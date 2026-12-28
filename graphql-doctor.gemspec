@@ -10,7 +10,7 @@ Gem::Specification.new do |spec|
 
   spec.summary = "Check GraphQL-Ruby resolver contracts against Ruby source"
   spec.description = "Maps GraphQL-Ruby runtime fields to Prism source locations and reports resolver contract errors."
-  spec.homepage = "https://github.com/ydah/graphql-doctor"
+  spec.homepage = "https://github.com/graphqlrb/graphql-doctor"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.1"
   spec.metadata["homepage_uri"] = spec.homepage

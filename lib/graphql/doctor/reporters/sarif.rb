@@ -32,12 +32,12 @@ module GraphQL
           {
             "name" => "graphql-doctor",
             "version" => VERSION,
-            "informationUri" => "https://github.com/ydah/graphql-doctor",
+            "informationUri" => "https://github.com/graphqlrb/graphql-doctor",
             "rules" => diagnostics.uniq(&:code).map do |diagnostic|
               {
                 "id" => diagnostic.code,
                 "shortDescription" => {"text" => diagnostic.message.lines.first.chomp},
-                "helpUri" => "https://github.com/ydah/graphql-doctor/blob/main/docs/diagnostics/#{diagnostic.code}.md"
+                "helpUri" => "https://github.com/graphqlrb/graphql-doctor/blob/main/docs/diagnostics/#{diagnostic.code}.md"
               }
             end
           }

@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://rubygems.org/gems/graphql-doctor"><img src="https://img.shields.io/gem/v/graphql-doctor.svg" alt="Gem Version"></a>
   <a href="https://rubygems.org/gems/graphql-doctor"><img src="https://img.shields.io/gem/dt/graphql-doctor.svg" alt="Downloads"></a>
-  <a href="https://github.com/ydah/graphql-doctor/actions/workflows/main.yml"><img src="https://github.com/ydah/graphql-doctor/actions/workflows/main.yml/badge.svg" alt="Build Status"></a>
+  <a href="https://github.com/graphqlrb/graphql-doctor/actions/workflows/main.yml"><img src="https://github.com/graphqlrb/graphql-doctor/actions/workflows/main.yml/badge.svg" alt="Build Status"></a>
   <img src="https://img.shields.io/badge/ruby-%3E%3D%203.1-ruby.svg" alt="Ruby Version">
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License">
 </p>
@@ -205,7 +205,7 @@ For the GitHub Pages landing page, see [site development and publishing](site/RE
 
 ## Contributing
 
-Bug reports and pull requests are welcome at https://github.com/ydah/graphql-doctor.
+Bug reports and pull requests are welcome at https://github.com/graphqlrb/graphql-doctor.
 
 ## License
 
