@@ -14,7 +14,7 @@ module GraphQL
         end
 
         def self.frames(error)
-          return [[error.path, error.message[/:(\d+):/, 1].to_i]] if error.is_a?(SyntaxError)
+          return error.message.scan(/\A(.+?):(\d+):/).map { |path, line| [path, line.to_i] } if error.is_a?(SyntaxError)
 
           loader = File.join(__dir__, "schema_loader.rb")
           Array(error&.backtrace_locations).map { |frame| [frame.absolute_path, frame.lineno] }
