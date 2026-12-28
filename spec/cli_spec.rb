@@ -6,10 +6,48 @@ require "stringio"
 require "tmpdir"
 
 RSpec.describe GraphQL::Doctor::CLI do
+  def in_directory(files)
+    Dir.mktmpdir do |directory|
+      Dir.chdir(directory) do
+        files.each { |name, content| File.write(name, content) }
+        yield
+      end
+    end
+  end
+
+  def run(*arguments)
+    out = StringIO.new
+    error = StringIO.new
+    [described_class.start(arguments, out: out, err: error), out.string, error.string]
+  end
+
   it "prints help" do
     out = StringIO.new
     expect(described_class.start(["--help"], out: out, err: StringIO.new)).to eq(0)
     expect(out.string).to include("Usage: graphql-doctor", "dump-schema", "coverage")
+  end
+
+  it "prints the options of a command instead of running it" do
+    %w[check dump-schema coverage].each do |command|
+      status, output, error = run(command, "--help", "--config", "/missing/graphql-doctor.yml")
+
+      expect([status, error]).to eq([0, ""]), command
+      expect(output).to start_with("Usage: graphql-doctor COMMAND [options] [paths]\n")
+      expect(output).to include("--schema-dump PATH", "--fail-level LEVEL")
+    end
+  end
+
+  it "says what is wrong with a command line" do
+    {
+      %w[lint] => "Command \"lint\" is not implemented yet",
+      %w[explain] => "A diagnostic code is required",
+      %w[explain ../README] => "A diagnostic code is required",
+      %w[explain GQLD999] => "Unknown diagnostic code: GQLD999",
+      %w[check --fail-level loud] => "Invalid fail level: loud",
+      %w[coverage --no-boot] => "--no-boot requires --schema-dump"
+    }.each do |arguments, message|
+      expect(run(*arguments)).to eq([2, "", "#{message}\n"])
+    end
   end
 
   it "prints the version" do
@@ -75,6 +113,125 @@ RSpec.describe GraphQL::Doctor::CLI do
 
     expect(status).to eq(0)
     expect(out.string).to eq("")
+  end
+
+  it "checks, dumps and measures an application with mistakes" do
+    source = <<~RUBY
+      require "graphql"
+      module CliContracts
+        module Mutations
+          class Forgotten < GraphQL::Schema::Mutation
+            field :ok, Boolean
+            def resolve = {ok: true}
+          end
+        end
+        class Query < GraphQL::Schema::Object
+          field :missing, String, resolver_method: :absent
+          field :narrow, String do
+            argument :size, Integer
+          end
+          def narrow = "narrow"
+          %w[looped].each { |name| field(name, String) }
+          def looped = "looped"
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+    config = "schema: CliContracts::Schema\nrequire: ./app.rb\ninclude: [app.rb]\n"
+
+    in_directory("app.rb" => source, ".graphql-doctor.yml" => config) do
+      status, report, error = run("check", "--no-cache", "--format", "json")
+      expect([status, error]).to eq([1, ""])
+      expect(JSON.parse(report).map { |item| [item["code"], item.dig("location", "start_line")] })
+        .to eq([["GQLD401", 4], ["GQLD202", 10], ["GQLD301", 12]])
+      expect(Dir.exist?(".graphql-doctor")).to be(false)
+
+      expect(run("check", "--format", "json", "--out", "report.json")).to eq([1, "", ""])
+      expect(File.read("report.json")).to eq(report)
+      expect(Dir.glob(".graphql-doctor/cache/*.json").length).to eq(1)
+
+      expect(run("dump-schema", "--out", "schema.json")).to eq([0, "", ""])
+      expect(JSON.parse(File.read("schema.json"))["orphan_members"]).to eq(["CliContracts::Mutations::Forgotten"])
+      expect(run("check", "--no-boot", "--schema-dump", "schema.json", "--format", "json")).to eq([1, report, ""])
+
+      coverage = "Mapped fields: 2/3 (66.7%)\nUnmapped runtime field: CliContracts::Query.looped\nDynamic definition: app.rb:15\n"
+      expect(run("coverage")).to eq([0, coverage, ""])
+      expect(run("coverage", "--no-boot", "--schema-dump", "schema.json")).to eq([0, coverage, ""])
+    end
+  end
+
+  it "reports a failed boot next to what is wrong with the source" do
+    config = "schema: MissingSchema\nrequire: ./boot.rb\ninclude: ['*.rb']\n"
+    in_directory("boot.rb" => "", "broken.rb" => "class Broken", ".graphql-doctor.yml" => config) do
+      status, report, = run("check", "--no-cache", "--format", "json")
+      boot, *parse = JSON.parse(report)
+
+      expect(status).to eq(2)
+      expect(boot).to include(
+        "code" => "GQLD101", "severity" => "error",
+        "message" => a_string_matching(/\AFailed to boot schema: uninitialized constant MissingSchema/),
+        "location" => {
+          "path" => "./boot.rb", "start_line" => 1, "end_line" => 1,
+          "start_column" => 0, "end_column" => 1, "start_offset" => 0, "end_offset" => 1
+        }
+      )
+      expect(parse.map { |item| [item["code"], item.dig("location", "path")] }.uniq).to eq([["GQLD104", "broken.rb"]])
+    end
+  end
+
+  it "reports a parser that fails in one of its processes" do
+    allow(Prism).to receive(:parse).and_raise("no parser")
+    in_directory("a.rb" => "", "b.rb" => "") do
+      status, report, = run("check", "--no-boot", "--no-cache", "--jobs", "2", "--format", "json", "a.rb", "b.rb")
+
+      expect(status).to eq(2)
+      expect(JSON.parse(report).map { |item| item.values_at("code", "message") }).to eq([["GQLD101", "no parser"]])
+    end
+  end
+
+  it "applies suppressions and reports unreadable files together with the checks" do
+    source = <<~RUBY
+      require "graphql"
+      module CliSuppressed
+        class Query < GraphQL::Schema::Object
+          field :quiet, String, resolver_method: :absent # graphql-doctor:disable GQLD202
+          field :loud, String, resolver_method: :absent
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+    config = "schema: CliSuppressed::Schema\nrequire: ./app.rb\ninclude: ['*.rb']\n"
+    in_directory("app.rb" => source, "broken.rb" => "class Broken", ".graphql-doctor.yml" => config) do
+      status, report, = run("check", "--no-cache", "--format", "github")
+
+      expect(status).to eq(1)
+      expect(report.scan(/file=([^,]+),line=(\d+),.*title=(\w+)/).uniq)
+        .to eq([["app.rb", "5", "GQLD202"], ["broken.rb", "1", "GQLD104"]])
+    end
+  end
+
+  it "sorts what the parser and the analysis find by file" do
+    in_directory("a.rb" => "class A\n  field name, String\nend\n", "b.rb" => "class B") do
+      _, report, = run("check", "--no-boot", "--no-cache", "--only", "GQLD103", "--format", "json", "b.rb", "a.rb")
+
+      expect(JSON.parse(report).map { |item| [item.dig("location", "path"), item["code"]] }.uniq)
+        .to eq([["a.rb", "GQLD103"], ["b.rb", "GQLD104"]])
+    end
+  end
+
+  it "parses with as many processes as --jobs says" do
+    allow(Process).to receive(:fork).and_call_original
+    in_directory("a.rb" => "class A; end", "b.rb" => "class B; end", "c.rb" => "class C; end") do
+      expect(run("check", "--no-boot", "--no-cache", "--jobs", "1", ".").first(2)).to eq([0, ""])
+      expect(Process).not_to have_received(:fork)
+
+      expect(run("check", "--no-boot", "--no-cache", "--jobs", "2", ".").first(2)).to eq([0, ""])
+      expect(Process).to have_received(:fork).twice
+    end
   end
 
   it "explains diagnostic codes" do
