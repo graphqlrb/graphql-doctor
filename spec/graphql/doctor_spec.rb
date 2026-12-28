@@ -96,6 +96,16 @@ RSpec.describe GraphQL::Doctor do
     end
   end
 
+  it "has the documented defaults" do
+    config = described_class::Config.new
+
+    expect(described_class::Config::CHECK_CODES.reject { |code| config.check_enabled?(code) }).to eq(%w[GQLD102 GQLD103 GQLD305])
+    expect(config.values).to include(
+      "schema" => nil, "require" => "./config/environment", "include" => ["app/graphql/**/*.rb"], "exclude" => [],
+      "require_suppression_reason" => false
+    )
+  end
+
   it "accepts symbols as keys, and both values of a switch" do
     [true, false].each do |value|
       config = described_class::Config.new(

@@ -223,6 +223,17 @@ RSpec.describe GraphQL::Doctor::CLI do
     end
   end
 
+  it "fails for diagnostics of at least the severity of --fail-level" do
+    statuses = %w[info warning error].to_h do |severity|
+      config = "checks:\n  GQLD103: {enabled: true, severity: #{severity}}\n"
+      in_directory("a.rb" => "class A\n  field name, String\nend\n", ".graphql-doctor.yml" => config) do
+        [severity, %w[info warning error].map { |level| run("check", "--no-boot", "--no-cache", "--fail-level", level, "a.rb").first }]
+      end
+    end
+
+    expect(statuses).to eq("info" => [1, 0, 0], "warning" => [1, 1, 0], "error" => [1, 1, 1])
+  end
+
   it "parses with as many processes as --jobs says" do
     allow(Process).to receive(:fork).and_call_original
     in_directory("a.rb" => "class A; end", "b.rb" => "class B; end", "c.rb" => "class C; end") do
