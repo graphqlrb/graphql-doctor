@@ -146,6 +146,24 @@ RSpec.describe GraphQL::Doctor::Runtime do
     require File.join(fixture_root, "schema.rb") unless defined?(DummySchema)
   end
 
+  # The diagnostics for the code, and the fields of its schema as a dump has them.
+  def inspect_schema(code, schema)
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.rb")
+      File.write(path, code)
+      load path
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      source = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load
+      reflected = GraphQL::Doctor::Runtime::Reflector.new(Object.const_get(schema), source_index: source).call
+      dump = File.join(directory, "schema.json")
+      File.open(dump, "w") { |io| GraphQL::Doctor::Runtime::Dump.write(reflected, io) }
+      runtime = GraphQL::Doctor::Runtime::Dump.read(dump)
+      correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+      fields = runtime["types"].flat_map { |type| type["fields"] }.to_h { |field| [field["graphql_name"], field] }
+      [GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call, fields]
+    end
+  end
+
   it "boots and reflects runtime-owned names and argument keywords" do
     schema = GraphQL::Doctor::Runtime::SchemaLoader.load(config, root: fixture_root)
     runtime = GraphQL::Doctor::Runtime::Reflector.new(schema).call
@@ -163,7 +181,7 @@ RSpec.describe GraphQL::Doctor::Runtime do
     mutation = runtime.fetch("types").find { |type| type["ruby_class"] == "Types::MutationType" }
     rename = mutation.fetch("fields").find { |field| field["graphql_name"] == "renameUser" }
     actor = rename.fetch("arguments").find { |argument| argument["graphql_name"] == "actorId" }
-    expect(actor["as"]).to eq("actor")
+    expect(actor).to include("as" => "actor", "loads" => "Types::UserType")
 
     search = query.fetch("fields").find { |field| field["graphql_name"] == "search" }
     expect(search.fetch("arguments").first["prepare_source_location"]).to be_an(Array)
@@ -444,6 +462,237 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
   end
 
+  it "checks each field once where the schema has it" do
+    result, = inspect_schema(<<~RUBY, "PlacedContracts::Schema")
+      module PlacedContracts
+        class Named < GraphQL::Schema::Resolver
+          type String, null: true
+          argument :size, Integer
+          def resolve(length:) = length
+        end
+        module Unused
+          include GraphQL::Schema::Interface
+          field :alone, String do
+            argument :size, Integer
+          end
+          def alone = "alone"
+        end
+        module Shared
+          include GraphQL::Schema::Interface
+          field :shared, resolver: Named
+        end
+        class Base < GraphQL::Schema::Object
+          field :total, String
+          def total(size:) = size
+        end
+        class Only < Base
+          implements Shared
+        end
+        class Query < GraphQL::Schema::Object
+          field :only, Only
+          field :unused, Unused
+          field :resolve, String
+          field :guarded, String
+          field :secret, String
+          def only = {}
+          def unused = {}
+          def resolve = "resolve"
+          protected def guarded = "guarded"
+          private def secret = "secret"
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+
+    expect(result.map { |item| [item.fingerprint, item.message[/#.*/]] }).to contain_exactly(
+      ["PlacedContracts::Unused:alone:GQLD301:size", "#alone`"],
+      ["PlacedContracts::Shared:shared:GQLD301:size", "#resolve`"],
+      ["PlacedContracts::Shared:shared:GQLD302:length", "#resolve` has no GraphQL argument"],
+      ["PlacedContracts::Base:total:GQLD302:size", "#total` has no GraphQL argument"],
+      ["PlacedContracts::Query:guarded:GQLD204", "#guarded` is protected"],
+      ["PlacedContracts::Query:secret:GQLD204", "#secret` is private"]
+    )
+  end
+
+  it "knows which arguments GraphQL-Ruby always passes" do
+    _, fields = inspect_schema(<<~RUBY, "RequiredContracts::Schema")
+      module RequiredContracts
+        class Custom < GraphQL::Schema::Validator
+          def initialize(names:, **rest)
+            @one_of = names
+            super(**rest)
+          end
+
+          def validate(_object, _context, _value) = nil
+        end
+        class Tagged < GraphQL::Schema::Resolver
+          type String, null: true
+          argument :tag_name, String, required: :nullable
+          argument :plain, String, required: false
+          argument :size, Integer, required: false
+          validates Custom => {names: [:size]}
+          def resolve(tag_name:, plain: nil, size: nil) = [tag_name, plain, size].compact.join
+        end
+        class Query < GraphQL::Schema::Object
+          field :tagged, resolver: Tagged
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+
+    expect(fields["tagged"]["arguments"].to_h { |argument| argument.values_at("graphql_name", "required") })
+      .to eq("tagName" => true, "plain" => false, "size" => false)
+    expect(RequiredContracts::Schema.execute("{ tagged(plain: \"x\") }")["errors"]).not_to be_nil
+    expect(RequiredContracts::Schema.execute("{ tagged(tagName: null) }")["errors"]).to be_nil
+  end
+
+  it "accepts the prepare methods that GraphQL-Ruby can call" do
+    methods = {
+      type: {
+        one: "value", optional: "value, other = nil", rest: "*values", two: "value, other", none: "", keyword: "value, other:"
+      },
+      resolver: {
+        both: "value, context", default: "value, context = nil", more: "value, context, other = nil", all: "*values",
+        single: "value", three: "value, context, other", key: "value, context, other:"
+      }
+    }
+    methods.delete(:resolver) if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.1.8")
+    resolvers = methods.fetch(:resolver, {}).map do |name, parameters|
+      <<~RUBY
+        class #{name.capitalize} < GraphQL::Schema::Resolver
+          type String, null: true
+          argument :value, String, prepare: :clean_#{name}
+          def self.clean_#{name}(#{parameters}) = "clean"
+          def resolve(value:) = value
+        end
+      RUBY
+    end
+    fields = methods[:type].map do |name, parameters|
+      <<~RUBY
+        field(:#{name}, String) { argument :value, String, prepare: :clean_#{name} }
+        def #{name}(value:) = value
+        def clean_#{name}(#{parameters}) = "clean"
+      RUBY
+    end
+    fields += methods.fetch(:resolver, {}).keys.map { |name| "field :#{name}, resolver: #{name.capitalize}" }
+    result, = inspect_schema(<<~RUBY, "PrepareContracts::Schema")
+      module PrepareContracts
+        #{resolvers.join}
+        class Query < GraphQL::Schema::Object
+          #{fields.join("\n")}
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+    failing = methods.values.flat_map(&:keys).reject do |name|
+      PrepareContracts::Schema.execute("{ #{name}(value: \"raw\") }", root_value: 1)["data"] == {name.to_s => "clean"}
+    rescue ArgumentError
+      false
+    end
+
+    expect(failing).to eq(%i[two none keyword single three key].first(methods.one? ? 3 : 6))
+    expect(result.map { |item| [item.code, item.message[/#clean_(\w+)/, 1]] }).to match_array(failing.map { |name| ["GQLD205", name.to_s] })
+  end
+
+  it "looks for prepare methods where the version of GraphQL-Ruby calls them" do
+    result, = inspect_schema(<<~RUBY, "PrepareVersions::Schema")
+      module PrepareVersions
+        class Find < GraphQL::Schema::Resolver
+          type String, null: true
+          argument :value, String, prepare: :clean
+          def self.clean(value, context) = value
+          def resolve(value:) = value
+        end
+        class Query < GraphQL::Schema::Object
+          field :find, resolver: Find
+          field(:plain, String) { argument :value, String, prepare: :to_a }
+          def plain(value:) = value
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+    expect(result.map(&:message)).to include(a_string_starting_with("Prepare method `PrepareVersions::Query#to_a`"))
+
+    dispatches = %w[2.1.7 2.1.8 2.1.9].map do |version|
+      stub_const("GraphQL::VERSION", version)
+      fields = GraphQL::Doctor::Runtime::Reflector.new(PrepareVersions::Schema).call["types"].flat_map { |type| type["fields"] }
+      fields.to_h { |field| [field["graphql_name"], field.dig("arguments", 0, "prepare_method_dispatch")] }
+    end
+    expect(dispatches).to eq([{"find" => nil, "plain" => nil}] + ([{"find" => "resolver", "plain" => nil}] * 2))
+  end
+
+  it "uses only a named class that is no Hash as the class of the underlying object" do
+    record = stub_const("UnderlyingRecord", Class.new { def name = "name" })
+    classes = {
+      "Record" => record, "Hash" => Hash, "Row" => stub_const("UnderlyingRow", Class.new(Hash)), "None" => nil,
+      "Text" => "UnderlyingRecord", "Module" => Enumerable, "Anonymous" => Class.new(record)
+    }
+    types = classes.map do |name, object_class|
+      stub_const("Underlying#{name}Type", Class.new(GraphQL::Schema::Object) do
+        define_singleton_method(:object_class) { object_class }
+        field :name, String
+      end)
+    end
+    interface = stub_const("UnderlyingInterface", Module.new do
+      include GraphQL::Schema::Interface
+      define_singleton_method(:object_class) { record }
+      field :name, String
+    end)
+    mutation = stub_const("UnderlyingMutation", Class.new(GraphQL::Schema::Mutation))
+    # GraphQL-Ruby has `object_class` for mutations too, but there it is the base class of the payload.
+    mutation.field(:name, String)
+    query = stub_const("UnderlyingQuery", Class.new(GraphQL::Schema::Object) do
+      types.each_with_index { |type, index| field "type#{index}", type }
+      field :interface, interface
+      field :mutation, mutation: mutation
+    end)
+    schema = stub_const("UnderlyingSchema", Class.new(GraphQL::Schema) { query(query) })
+
+    fields = GraphQL::Doctor::Runtime::Reflector.new(schema).call["types"].flat_map { |type| type["fields"] }
+    found = fields.select { |field| field["graphql_name"] == "name" }
+                  .to_h { |field| [field["owner"], field.values_at("underlying_object_class", "underlying_method_defined")] }
+    expect(found.length).to eq(9)
+    expect(found.reject { |_owner, values| values == [nil, nil] }).to eq("UnderlyingRecordType" => ["UnderlyingRecord", true])
+  end
+
+  it "dumps only the methods of named extensions of the application" do
+    after = stub_const("DumpedAfter", Class.new(GraphQL::Schema::FieldExtension) { def after_resolve(value:, **) = value })
+    unnamed = Class.new(GraphQL::Schema::FieldExtension) { def resolve(**) = [] }
+    item = stub_const("DumpedItem", Class.new(GraphQL::Schema::Object) { field :name, String, hash_key: :name })
+    query = stub_const("DumpedQuery", Class.new(GraphQL::Schema::Object) do
+      field :items, item.connection_type, extensions: [after, unnamed]
+    end)
+    schema = stub_const("DumpedSchema", Class.new(GraphQL::Schema) { query(query) })
+
+    fields = GraphQL::Doctor::Runtime::Reflector.new(schema).call["types"].flat_map { |type| type["fields"] }
+    methods = fields.find { |field| field["graphql_name"] == "items" }["extension_methods"]
+    expect(methods.map { |method| method.values_at("owner", "name") }).to eq([%w[DumpedAfter after_resolve]])
+  end
+
+  it "reflects the classes of GraphQL-Ruby itself without the hooks of an application" do
+    query = stub_const("BareQuery", Class.new(GraphQL::Schema::Object) do
+      field :classic, mutation: GraphQL::Schema::RelayClassicMutation
+      field :subscribed, resolver: GraphQL::Schema::Subscription
+    end)
+    schema = stub_const("BareSchema", Class.new(GraphQL::Schema) { query(query) })
+
+    fields = nil
+    expect { fields = GraphQL::Doctor::Runtime::Reflector.new(schema).call["types"].flat_map { |type| type["fields"] } }
+      .to output(/SubscriptionPayload|\A\z/).to_stderr
+    classic, subscribed = fields.select { |field| field["owner"] == "BareQuery" }
+    expect(classic["arguments"].map { |argument| argument["keyword"] }).to eq(["input"])
+    expect(classic["resolver_signature"]).to be_nil
+    expect(subscribed["callback_signatures"].keys).to eq(%w[ready? authorized?])
+  end
+
   it "checks the methods that Execution::Next calls" do
     skip "needs GraphQL-Ruby 2.6.3" if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.6.3")
 
@@ -528,6 +777,7 @@ RSpec.describe GraphQL::Doctor::Runtime do
         ["GQLD201", "NextContracts::Query#ignored"],
         ["GQLD201", "NextContracts::Save#text"]
       )
+      expect(result.map(&:message)).to include("Class method `NextContracts::Query.hidden` is private")
     end
 
     working = NextContracts::Schema.execute("{ title good(size: 1) named lenient(size: 1) kept }", root_value: Object.new)
@@ -599,6 +849,63 @@ RSpec.describe GraphQL::Doctor::Runtime do
       Batching::CALLS.length > 1
     end
     expect(slow).to eq(%w[each legacy])
+  end
+
+  it "follows the default execution of the schema" do
+    skip "needs GraphQL-Ruby 2.6.3" if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.6.3")
+
+    code = <<~RUBY
+      module Defaults
+        class Source < GraphQL::Dataloader::Source
+          def fetch(keys) = keys
+        end
+        class One < GraphQL::Schema::FieldExtension
+          def resolve(object:, arguments:, context:) = yield(object, arguments)
+        end
+        class Many < GraphQL::Schema::FieldExtension
+          def resolve(objects:, arguments:, context:) = yield(objects, arguments)
+        end
+        module Idle
+          include GraphQL::Schema::Interface
+          field :idle, String, resolve_static: true
+        end
+        class Item < GraphQL::Schema::Object
+          field :shown, Integer, resolve_each: true
+          def self.shown(object, context) = context.dataload(Source, object)
+          field :hidden, Integer, resolve_each: true
+          private_class_method def self.hidden(object, context) = context.dataload(Source, object)
+          field :one, Integer, resolve_static: true, extensions: [One]
+          field :many, Integer, resolve_static: true, extensions: [Many]
+          def self.one(context) = 1
+          def self.many(context) = 1
+        end
+        class Query < GraphQL::Schema::Object
+          field :item, Item, resolve_static: true
+          def self.item(context) = 1
+          field :idle, Idle, resolve_static: true
+          def self.idle(context) = nil
+        end
+        class Schema < GraphQL::Schema
+          query Query
+          use GraphQL::Dataloader
+          use GraphQL::Execution::Next
+        end
+        class NextSchema < Schema
+          use GraphQL::Execution::Next, as_default: true
+        end
+      end
+    RUBY
+
+    legacy, following = %w[Schema NextSchema].map do |name|
+      Object.send(:remove_const, :Defaults) if defined?(Defaults)
+      inspect_schema(code, "Defaults::#{name}").first.select { |item| item.code != "GQLD201" }
+                                               .map { |item| [item.code, item.message[/`([^`]+)`/, 1]] }
+    end
+    hidden = ["GQLD202", "Defaults::Item.hidden"]
+    expect(legacy).to contain_exactly(hidden, ["GQLD307", "Defaults::Many#resolve"])
+    expect(following).to contain_exactly(
+      hidden, ["GQLD307", "Defaults::One#resolve"], ["GQLD206", "Defaults::Item.shown"], ["GQLD206", "Defaults::Item.hidden"]
+    )
   end
 
   it "finds the prepare and load methods that Execution::Next skips" do
@@ -779,6 +1086,7 @@ RSpec.describe GraphQL::Doctor::Runtime do
         class Query < Base
           money_field(:total) { argument :currency, String }
           money_field(:tax) { argument :currency, String }
+          money_field(:fee, resolver_method: :compute_fee) { argument :currency, String }
           money_field :unknown
           %w[first second].each { |name| field(name, String) { argument :size, Integer, required: false } }
           if true
@@ -786,6 +1094,7 @@ RSpec.describe GraphQL::Doctor::Runtime do
           end
           def total(curency:) = curency
           def tax(currency:) = currency
+          def compute_fee(curency:) = curency
           define_method(:first) { |size: nil| size.to_s }
           define_method(:second) { |size:| size.to_s }
           def sometimes = "never"
@@ -808,10 +1117,11 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
 
     expect(result.map { |item| [item.code, item.message[/`([^`]+#[^`]+)`/, 1], item.location.start_line] }).to contain_exactly(
-      ["GQLD301", "HelperContracts::Query#total", 13], ["GQLD302", "HelperContracts::Query#total", 13],
-      ["GQLD303", "HelperContracts::Query#second", 5], ["GQLD301", "HelperContracts::Query#sometimes", 11]
+      ["GQLD301", "HelperContracts::Query#total", 14], ["GQLD302", "HelperContracts::Query#total", 14],
+      ["GQLD301", "HelperContracts::Query#compute_fee", 16], ["GQLD302", "HelperContracts::Query#compute_fee", 16],
+      ["GQLD303", "HelperContracts::Query#second", 5], ["GQLD301", "HelperContracts::Query#sometimes", 12]
     )
-    {"total(currency: \"a\")" => false, "tax(currency: \"a\")" => true, "first" => true, "second" => false,
+    {"total(currency: \"a\")" => false, "fee(currency: \"a\")" => false, "tax(currency: \"a\")" => true, "first" => true, "second" => false,
      "sometimes(size: 1)" => false}.each do |field, works|
       run = -> { HelperContracts::Schema.execute("{ #{field} }", root_value: 1) }
       works ? expect(run.call.to_h).not_to(have_key("errors")) : expect(&run).to(raise_error(StandardError))
@@ -876,10 +1186,11 @@ RSpec.describe GraphQL::Doctor::Runtime do
     types = GraphQL::Doctor::Runtime::Reflector.new(ReflectorKindsFixture::Schema).call.fetch("types")
     kinds = types.to_h { |type| [type["ruby_class"], type["kind"]] }
 
-    expect(kinds).to include(
+    expect(kinds).to eq(
       "ReflectorKindsFixture::Query" => "OBJECT",
       "ReflectorKindsFixture::Choice" => "ENUM",
       "ReflectorKindsFixture::Filter" => "INPUT_OBJECT",
+      "ReflectorKindsFixture::Item" => "OBJECT",
       "ReflectorKindsFixture::Result" => "UNION"
     )
 
@@ -889,6 +1200,14 @@ RSpec.describe GraphQL::Doctor::Runtime do
       "underlying_object_class" => "ReflectorKindsFixture::Record", "underlying_method_defined" => true
     )
     expect(fields.fetch("missing")["underlying_method_defined"]).to be(false)
+  end
+
+  it "leaves out the types of GraphQL gems that have no field of the application" do
+    order = stub_const("GraphQL::DoctorFixture::Order", Class.new(GraphQL::Schema::Enum) { value "ASC" })
+    query = stub_const("OrderedQuery", Class.new(GraphQL::Schema::Object) { field :order, order })
+    schema = stub_const("OrderedSchema", Class.new(GraphQL::Schema) { query(query) })
+
+    expect(GraphQL::Doctor::Runtime::Reflector.new(schema).call["types"].map { |type| type["ruby_class"] }).to eq(["OrderedQuery"])
   end
 
   it "finds the methods that Active Record defines for columns when they are first used" do
@@ -928,6 +1247,34 @@ RSpec.describe GraphQL::Doctor::Runtime do
       DummySchema, source_index: source, abstract_classes: ["Resolvers::AuditBase"]
     ).call
     expect(runtime["orphan_members"]).to eq(["Resolvers::AuditBase"])
+  end
+
+  it "lists only the loaded and unused resolvers of the application, each of them once" do
+    resolver = Class.new(GraphQL::Schema::Resolver) { def resolve = nil }
+    stub_const("Resolvers::ListedBase", Class.new(resolver))
+    stub_const("Resolvers::ListedAlias", Resolvers::ListedBase)
+    stub_const("Resolvers::ListedChild", Class.new(Resolvers::ListedBase))
+    stub_const("Resolvers::ListedDynamic", Class.new(resolver))
+    stub_const("Resolvers::ListedHelper", Class.new { def resolve = nil })
+    stub_const("ListedOutside", Class.new(resolver))
+    stub_const("ListedTop", Class.new(resolver))
+    orphans = lambda do |*names, abstract: []|
+      types = names.map do |name|
+        GraphQL::Doctor::IR::TypeDefinition.new(owner: "Resolvers::#{name}", confidence: name == "ListedDynamic" ? :dynamic : :certain)
+      end
+      types << GraphQL::Doctor::IR::TypeDefinition.new(owner: "ListedOutside")
+      GraphQL::Doctor::Runtime::Reflector.new(
+        DummySchema, source_index: GraphQL::Doctor::Source::Index.new(types: types), abstract_classes: abstract
+      ).call["orphan_members"].map { |name| name.delete_prefix("Resolvers::Listed") }
+    end
+
+    expect(orphans.call("ListedBase", "ListedChild", "ListedBase")).to eq(%w[Base Child])
+    expect(orphans.call("ListedDynamic", "ListedHelper", "ListedTop", "ListedMissing")).to be_empty
+    abstract = ["Resolvers::ListedBase"]
+    expect(orphans.call("ListedBase", "ListedChild", abstract: abstract)).to eq(%w[Child])
+    stub_const("Resolvers::ListedOther", Class.new(resolver))
+    expect(orphans.call("ListedBase", "ListedOther", abstract: abstract)).to eq(%w[Base Other])
+    expect(orphans.call("ListedBase", "ListedAlias", abstract: abstract)).to eq(%w[Base Alias])
   end
 
   it "accepts base classes that cannot resolve anything themselves" do
@@ -1022,6 +1369,8 @@ RSpec.describe GraphQL::Doctor::Runtime do
 
     expect(values.fetch("keyed")["hash_key"]).to eq("value")
     expect(values.fetch("nested")["dig_keys"]).to eq(%w[value name])
+    without_source = GraphQL::Doctor::Runtime::Reflector.new(DumpValueFixture::Schema).call["types"].flat_map { |type| type["fields"] }
+    expect(without_source.to_h { |field| field.values_at("graphql_name", "hash_key") }).to include("keyed" => "value", "echo" => nil)
     expect(values.fetch("echo").dig("arguments", 0, "default_value")).to eq(
       "mode" => "fast", "values" => %w[NaN Infinity]
     )
@@ -1085,6 +1434,80 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
   end
 
+  it "names the part of a schema dump that is malformed" do
+    signature = {
+      "visibility" => "public", "required_keywords" => ["id"], "optional_keywords" => ["size"], "accepts_keyword_rest" => false,
+      "accepts_positional_rest" => true, "required_positionals" => 0, "optional_positionals" => 1
+    }
+    location = ["query.rb", 3]
+    argument = {
+      "graphql_name" => "id", "keyword" => "id", "type" => "ID!", "loads" => nil, "as" => "id", "prepare" => "clean",
+      "prepare_source_location" => location, "prepare_method_valid" => true, "prepare_method_dispatch" => "object",
+      "ignored_by_next" => ["clean"], "non_null" => true, "required" => true, "has_default" => false
+    }
+    per_object = {"owner" => "Query", "name" => "run", "source_location" => location, "singleton" => true}
+    extension = {"owner" => "Loud", "name" => "resolve", "keywords" => ["object"], "source_location" => location, "signature" => signature}
+    field = {
+      "owner" => "Query", "graphql_name" => "run", "method_sym" => "run", "resolver_method" => "run", "resolver_class" => nil,
+      "resolver_source_location" => location, "resolver_signature" => signature, "arguments" => [argument], "extras" => ["path"],
+      "extensions" => ["Loud"], "implementations" => [{"receiver" => "Heir"}], "extension_methods" => [extension],
+      "callback_source_locations" => {"ready?" => location}, "callback_signatures" => {"ready?" => signature},
+      "per_object_method" => per_object, "class_method" => extension.except("keywords").merge("positionals" => ["context"])
+    }
+    valid = {"version" => 1, "types" => [{"fields" => [field]}, {}], "orphan_members" => ["Orphan"]}
+
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "schema.json")
+      read = lambda do |value|
+        File.write(path, JSON.generate(value))
+        GraphQL::Doctor::Runtime::Dump.read(path)
+      end
+      with_field = ->(changes) { valid.merge("types" => [{"fields" => [field.merge(changes)]}]) }
+
+      expect(read.call(valid)).to eq(valid)
+      expect(read.call(with_field.call("per_object_method" => per_object.merge("singleton" => false)))).to be_a(Hash)
+
+      {
+        "Unsupported schema dump version: 2" => [valid.merge("version" => 2)],
+        "Schema dump orphan_members must be an array of strings" => ["Orphan", [1]].map { |names| valid.merge("orphan_members" => names) },
+        "Schema dump fields must be an array" => [{}, "run"].map { |fields| valid.merge("types" => [{"fields" => fields}]) },
+        "Schema dump field is invalid" => ["run", [], field.except("owner"), field.merge("method_sym" => nil)].map do |item|
+          valid.merge("types" => [{"fields" => [item]}])
+        end,
+        "Schema dump field collections must be arrays" => [
+          {"arguments" => {}}, {"extras" => "path"}, {"extras" => [1]}, {"extensions" => [nil]}
+        ].map(&with_field),
+        "Schema dump implementations are invalid" => ["Heir", ["Heir"], [{"receiver" => 1}]].map { |items| with_field.call("implementations" => items) },
+        "Schema dump argument is invalid" => [
+          argument.except("keyword"), *{
+            "type" => 1, "loads" => 1, "as" => 1, "prepare" => 1, "prepare_method_valid" => 1, "prepare_method_dispatch" => "class",
+            "non_null" => nil, "required" => 1, "has_default" => 1
+          }.map { |key, value| argument.merge(key => value) },
+          *["query.rb", ["query.rb"], [1, 3], ["query.rb", "3"], ["query.rb", 3, 4], [3, 3]].map { |value| argument.merge("prepare_source_location" => value) },
+          *["clean", [1]].map { |value| argument.merge("ignored_by_next" => value) }, "id", []
+        ].map { |item| with_field.call("arguments" => [item]) },
+        "Schema dump field values are invalid" => [
+          *%w[resolver_class type hash_key underlying_object_class].map { |key| {key => 1} },
+          *%w[underlying_method_defined ignored_by_next next_calls_object].map { |key| {key => 1} },
+          {"resolver_source_location" => ["query.rb"]},
+          *[[], {"other" => location}, {"ready?" => 1}].map { |value| {"callback_source_locations" => value} },
+          *[[], {"other" => signature}, {"ready?" => 1}].map { |value| {"callback_signatures" => value} },
+          *[1, *%w[owner name source_location singleton].map { |key| per_object.except(key) }].map { |value| {"per_object_method" => value} },
+          *["Loud", [1], [extension.except("keywords")], [extension.except("signature")]].map { |value| {"extension_methods" => value} },
+          {"class_method" => extension},
+          *["public", *{
+            "visibility" => "open", "required_keywords" => "id", "optional_keywords" => [1], "accepts_keyword_rest" => nil,
+            "accepts_positional_rest" => 1, "required_positionals" => -1, "optional_positionals" => "1"
+          }.map { |key, value| signature.merge(key => value) }].map { |value| {"resolver_signature" => value} }
+        ].map(&with_field)
+      }.each do |message, dumps|
+        dumps.each do |dump|
+          expect { read.call(dump) }.to raise_error(GraphQL::Doctor::Error, message), JSON.generate(dump)
+        end
+      end
+    end
+  end
+
   it "keeps boot-less keyword mangling aligned with GraphQL-Ruby" do
     source = GraphQL::Doctor::Source::Loader.new(root: fixture_root, config: config, cache: false).load
     runtime = GraphQL::Doctor::Runtime::Reflector.new(DummySchema).call
@@ -1138,6 +1561,20 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end.to raise_error(GraphQL::Doctor::Error, /GQLD101.*not a GraphQL::Schema subclass/)
   end
 
+  it "says why the configured schema cannot be used" do
+    {
+      nil => "Configuration key `schema` is required",
+      "RUBY_VERSION" => "Configured schema `RUBY_VERSION` is not a GraphQL::Schema subclass",
+      "GraphQL::Schema" => "Configured schema `GraphQL::Schema` is not a GraphQL::Schema subclass",
+      "Types::DummySchema" => /\Auninitialized constant Types::DummySchema/
+    }.each do |name, reason|
+      result = GraphQL::Doctor::Runner.new(config: GraphQL::Doctor::Config.new("schema" => name, "require" => nil), cache: false).check
+      message = result.diagnostics.last.message.delete_prefix("Failed to boot schema: ")
+
+      expect(message).to(reason.is_a?(String) ? eq(reason) : match(reason))
+    end
+  end
+
   it "reports definitions that GraphQL-Ruby rejects as GQLD101" do
     Dir.mktmpdir do |directory|
       File.write(File.join(directory, "rejected.rb"), <<~RUBY)
@@ -1175,6 +1612,30 @@ RSpec.describe GraphQL::Doctor::Runtime do
         .to eq(["refused.rb", 2, "field :a"])
       expect(check.call("unclosed", "class Unclosed\n  )\nend\n").first(2)).to eq(["unclosed.rb", 2])
       expect(check.call("no_schema", "").first(2)).to eq(["boot_no_schema.rb", 1])
+    end
+  end
+
+  it "does not blame code outside the application, or the script that runs the check" do
+    Dir.mktmpdir do |outside|
+      Dir.mktmpdir do |directory|
+        File.write(File.join(outside, "library.rb"), "raise 'library'\n")
+        File.write(File.join(directory, "boot.rb"), "\nrequire \"#{outside}/library\"\n")
+        File.write(File.join(directory, "empty.rb"), "")
+        File.write(File.join(directory, "script.rb"), <<~RUBY)
+          DOCTOR_SCRIPT = lambda do |config|
+            GraphQL::Doctor::Runner.new(config: config, root: __dir__, cache: false).check.diagnostics.last.location
+          end
+        RUBY
+        load File.join(directory, "script.rb")
+
+        locations = %w[boot.rb empty.rb].map do |file|
+          location = DOCTOR_SCRIPT.call(GraphQL::Doctor::Config.new("schema" => "NeverDefined", "require" => "./#{file}"))
+          [location.path, location.start_line]
+        end
+        expect(locations).to eq([["boot.rb", 2], ["./empty.rb", 1]])
+      ensure
+        Object.send(:remove_const, :DOCTOR_SCRIPT) if defined?(DOCTOR_SCRIPT)
+      end
     end
   end
 
