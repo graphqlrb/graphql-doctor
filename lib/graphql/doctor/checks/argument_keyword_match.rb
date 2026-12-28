@@ -81,7 +81,7 @@ module GraphQL
           names = field.runtime["class_method"]["positionals"]
           diagnostic(
             "GQLD302",
-            "Class method `#{method_label(field, method)}` must accept #{names.length} positional " \
+            "Class method `#{method_label(method)}` must accept #{names.length} positional " \
             "#{names.one? ? 'argument' : 'arguments'}: #{names.join(' and ')}",
             method.location,
             fingerprint: fingerprint(field, "GQLD302", "class positional")
@@ -136,7 +136,7 @@ module GraphQL
           (extras - accepted).filter_map do |extra|
             diagnostic(
               "GQLD306",
-              "GraphQL extra `#{extra}:` is not accepted by `#{method_label(field, method)}`",
+              "GraphQL extra `#{extra}:` is not accepted by `#{method_label(method)}`",
               field.source.definition_location,
               fingerprint: fingerprint(field, "GQLD306", extra)
             )
@@ -270,7 +270,7 @@ module GraphQL
                        else
                          nearest(accepted, keyword)
                        end
-          message = "GraphQL keyword `#{keyword}:` is not accepted by `#{method_label(field, method)}`"
+          message = "GraphQL keyword `#{keyword}:` is not accepted by `#{method_label(method)}`"
           if source&.loads
             message = "GraphQL argument `#{source.graphql_name}` is passed to Ruby as `#{keyword}:` after `loads:`"
           end
@@ -301,7 +301,7 @@ module GraphQL
           suggestion = "Use `#{keyword}: nil`, add a GraphQL default, or accept `**arguments`."
           diagnostic(
             "GQLD303",
-            "GraphQL keyword `#{keyword}:` may be omitted but `#{method_label(field, method)}` requires it",
+            "GraphQL keyword `#{keyword}:` may be omitted but `#{method_label(method)}` requires it",
             method.parameter_locations.fetch(keyword, method.location),
             suggestions: [Suggestion.new(message: suggestion)],
             fingerprint: fingerprint(field, "GQLD303", keyword)
@@ -324,17 +324,13 @@ module GraphQL
           noun = count == 1 ? "argument" : "arguments"
           diagnostic(
             "GQLD302",
-            "Resolver method `#{method_label(field, method)}` requires #{count} positional #{noun}, but GraphQL passes keywords only",
+            "Resolver method `#{method_label(method)}` requires #{count} positional #{noun}, but GraphQL passes keywords only",
             method.location || field.source.definition_location,
             fingerprint: fingerprint(field, "GQLD302", "positional")
           )
         end
 
-        def method_label(field, method)
-          return "#{method.owner}.#{method.name}" if method.singleton
-
-          "#{field.runtime['receiver']}##{method.name}"
-        end
+        def method_label(method) = "#{method.owner}#{method.singleton ? '.' : '#'}#{method.name}"
 
         def source_argument(field, runtime_argument)
           candidates = field.source.arguments

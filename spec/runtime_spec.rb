@@ -288,8 +288,8 @@ RSpec.describe GraphQL::Doctor::Runtime do
     result = GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
 
     expect(result.map(&:message)).to contain_exactly(
-      "GraphQL keyword `term:` is not accepted by `#broken`",
-      "GraphQL keyword `skipped:` is not accepted by `#limited`"
+      "GraphQL keyword `term:` is not accepted by `ExtensionFixture::Query#broken`",
+      "GraphQL keyword `skipped:` is not accepted by `ExtensionFixture::Query#limited`"
     )
     response = ExtensionFixture::Schema.execute("{ loud items(first: 1) { nodes { name } } }").to_h
     expect(response).to eq("data" => {"loud" => "loud", "items" => {"nodes" => [{"name" => "item"}]}})

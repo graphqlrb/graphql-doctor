@@ -104,7 +104,7 @@ RSpec.describe GraphQL::Doctor::Reporters do
     suggestion = GraphQL::Doctor::Suggestion.new(message: "Use `title: nil` or add a GraphQL default.")
     item = GraphQL::Doctor::Diagnostic.new(
       code: "GQLD303", severity: "error",
-      message: "GraphQL keyword `title:` may be omitted but `#resolve` requires it",
+      message: "GraphQL keyword `title:` may be omitted but `BrokenResolver#resolve` requires it",
       location: location, suggestions: [suggestion]
     )
     io = StringIO.new
