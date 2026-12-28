@@ -471,6 +471,16 @@ RSpec.describe GraphQL::Doctor::Runtime do
           def self.renamed(objects, context, length:) = objects
           field :short, String, resolve_each: true
           def self.short(object) = "short"
+          field :deaf, String, resolve_static: true do
+            argument :size, Integer
+          end
+          def self.deaf(context) = "deaf"
+          field :blind, String, resolve_each: true, extras: [:lookahead]
+          def self.blind(object, context, other: nil) = "blind"
+          field :lenient, String, resolve_static: true, extras: [:lookahead] do
+            argument :size, Integer
+          end
+          def self.lenient(context, options) = options.keys.join(" ")
           field :ignored, String
           def ignored = "ignored"
           field :kept, String, resolve_legacy_instance_method: true
@@ -513,16 +523,18 @@ RSpec.describe GraphQL::Doctor::Runtime do
         ["GQLD301", "size:"],
         ["GQLD302", "length:"],
         ["GQLD302", "NextContracts::Query.short"],
+        ["GQLD301", "size:"],
+        ["GQLD306", "lookahead:"],
         ["GQLD201", "NextContracts::Query#ignored"],
         ["GQLD201", "NextContracts::Save#text"]
       )
     end
 
-    working = NextContracts::Schema.execute("{ title good(size: 1) named kept }", root_value: Object.new)
-    expect(working["data"].values).to eq(%w[title good named kept])
+    working = NextContracts::Schema.execute("{ title good(size: 1) named lenient(size: 1) kept }", root_value: Object.new)
+    expect(working["data"].values).to eq(["title", "good", "named", "size lookahead", "kept"])
     expect(NextContracts::Schema.execute("mutation { save { keyed } }").to_h).to eq("data" => {"save" => {"keyed" => "keyed"}})
     expect { NextContracts::Schema.execute("mutation { save { text } }") }.to raise_error(NoMethodError)
-    %w[gone hidden renamed(size:1) short ignored].each do |field|
+    %w[gone hidden renamed(size:1) short deaf(size:1) blind ignored].each do |field|
       expect { NextContracts::Schema.execute("{ #{field} }", root_value: Object.new) }.to raise_error(StandardError), field
     end
   end

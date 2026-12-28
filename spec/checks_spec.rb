@@ -71,6 +71,72 @@ RSpec.describe GraphQL::Doctor::Checks do
     expect(result.find { |item| item.code == "GQLD303" }.location.start_column).to be > 0
   end
 
+  it "accepts arguments and extras that are optional in Ruby" do
+    source = source_index(<<~RUBY)
+      class Resolver
+        field :run, String, extras: [:lookahead] do
+          argument :value, String
+          argument :title, String, required: false
+        end
+        def resolve(value: nil, title: nil, lookahead: nil); end
+        def ready?(value: nil, title: nil, lookahead: nil); end
+      end
+    RUBY
+    runtime_ir = runtime([field(
+      owner: "Resolver", name: :run, resolver: "Resolver", extras: [:lookahead],
+      arguments: [argument(name: :value), argument(name: :title, required: false)]
+    )])
+    config = GraphQL::Doctor::Config.new("checks" => {"GQLD305" => {"enabled" => true}})
+
+    expect(diagnostics(source, runtime_ir, config)).to be_empty
+  end
+
+  it "suggests the closest name for a misspelt keyword and none for an unrelated one" do
+    source = source_index(<<~RUBY)
+      class Query
+        field :close, String do
+          argument :title, String
+          argument :body, String
+        end
+        def close(titel:, body:); end
+        field :far, String do
+          argument :title, String
+        end
+        def far(status:); end
+      end
+    RUBY
+    runtime_ir = runtime([
+                           field(owner: "Query", name: :close, arguments: [argument(name: :title), argument(name: :body)]),
+                           field(owner: "Query", name: :far, arguments: [argument(name: :title)])
+                         ])
+
+    result = diagnostics(source, runtime_ir)
+    expect(result.map { |item| [item.code, item.location.start_line, item.suggestions.map(&:message)] }).to eq(
+      [
+        ["GQLD301", 6, ["Did you mean `title:` instead of `titel:`?"]],
+        ["GQLD302", 6, ["Did you mean `title:`?"]],
+        ["GQLD301", 8, []],
+        ["GQLD302", 10, []]
+      ]
+    )
+  end
+
+  it "reports how many positional parameters a resolver method requires" do
+    source = source_index(<<~RUBY)
+      class Query
+        field :one, String
+        def one(object); end
+        field :two, String
+        def two(object, context); end
+      end
+    RUBY
+
+    result = diagnostics(source, runtime([field(owner: "Query", name: :one), field(owner: "Query", name: :two)]))
+    expect(result.map { |item| [item.code, item.message[/requires .*,/]] }).to eq(
+      [["GQLD302", "requires 1 positional argument,"], ["GQLD302", "requires 2 positional arguments,"]]
+    )
+  end
+
   it "lets keyword rest accept unknown keywords but keeps optionality checks" do
     source = source_index(<<~RUBY)
       class Mutation
@@ -278,7 +344,8 @@ RSpec.describe GraphQL::Doctor::Checks do
                            )
                          ])
 
-    expect(diagnostics(source, runtime_ir).map(&:code)).to eq(["GQLD205"])
+    result = diagnostics(source, runtime_ir)
+    expect(result.map { |item| [item.code, item.location.start_line] }).to eq([["GQLD205", 3]])
   end
 
   it "models prepare positional arity instead of counting parameter names" do

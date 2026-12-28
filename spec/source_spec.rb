@@ -93,6 +93,11 @@ RSpec.describe GraphQL::Doctor::Source do
       class Types::QueryType
         field :normal, String
         field :conditional, String if enabled?
+        field :excluded, String unless enabled?
+        case kind
+        when :admin then field :chosen, String
+        end
+        field :last, String
         FIELDS.each { |name| field name, String }
         while enabled?
           field :while_field, String
@@ -108,8 +113,9 @@ RSpec.describe GraphQL::Doctor::Source do
       end
     RUBY
 
-    expect(index.fields.map { |field| [field.ruby_name, field.confidence] }).to include(
-      %i[normal certain], %i[conditional dynamic], %i[while_field dynamic], %i[until_field dynamic]
+    expect(index.fields.map { |field| [field.ruby_name, field.confidence] }).to eq(
+      [%i[normal certain], %i[conditional dynamic], %i[excluded dynamic], %i[chosen dynamic], %i[last certain],
+       %i[while_field dynamic], %i[until_field dynamic]]
     )
     expect(index.dynamics.map { |definition| [definition.kind, definition.reason] }).to include(
       %i[implements conditional], %i[field loop], %i[include metaprogramming]
@@ -140,11 +146,19 @@ RSpec.describe GraphQL::Doctor::Source do
 
   it "round-trips source indexes through the JSON cache" do
     Dir.mktmpdir do |directory|
-      File.write(
-        File.join(directory, "schema.rb"),
-        "class Query\n field :hello, String, hash_key: :name, extras: [:lookahead]\n" \
-        "def normalize(value, context = nil); end\nend\n"
-      )
+      File.write(File.join(directory, "schema.rb"), <<~RUBY)
+        class Query < Base
+          implements Node
+          field :hello, String, hash_key: :name, extras: [:lookahead] do
+            argument :post_id, ID, loads: Post, as: :article, required: :nullable, prepare: :normalize
+            argument :title, String, required: false, default_value: "draft"
+          end
+          def normalize(value, context = nil); end
+          def hello(article:, title: nil); end
+          private def hidden; end
+          field :admin, String if admin?
+        end
+      RUBY
       config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
       loader = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: true)
       cold = loader.load
@@ -254,6 +268,36 @@ RSpec.describe GraphQL::Doctor::Source do
     RUBY
     expect(scoped.method_definitions.map { |method| [method.name, method.singleton, method.visibility] }).to eq(
       [[:normalize, true, :public], [:normalize, false, :private], [:other, true, :private], [:other, false, :public]]
+    )
+  end
+
+  it "ends the effect of a visibility with its definition or scope" do
+    index = parse(<<~RUBY)
+      class Resolver
+        private def hidden; end
+        def shown; end
+        private_class_method def self.secret; end
+        def self.open; end
+        class << self
+          private
+          def inside; end
+          class Nested
+            def nested; end
+          end
+          def still_inside; end
+        end
+        def after; end
+        protected
+        def guarded; end
+        public
+        def visible; end
+      end
+    RUBY
+
+    expect(index.method_definitions.map { |method| [method.name, method.singleton, method.visibility] }).to eq(
+      [[:hidden, false, :private], [:shown, false, :public], [:secret, true, :private], [:open, true, :public],
+       [:inside, true, :private], [:nested, false, :public], [:still_inside, true, :private], [:after, false, :public],
+       [:guarded, false, :protected], [:visible, false, :public]]
     )
   end
 
