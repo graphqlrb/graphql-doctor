@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "argument_keyword_match"
+require_relative "dataloader_batching"
 require_relative "resolver_method_presence"
 
 module GraphQL
@@ -17,7 +18,8 @@ module GraphQL
         def call
           checks = [
             ResolverMethodPresence.new(@source_index, @config),
-            ArgumentKeywordMatch.new(@source_index, @config)
+            ArgumentKeywordMatch.new(@source_index, @config),
+            DataloaderBatching.new(@source_index, @config)
           ]
           fields = @correlation.matched + @correlation.runtime_only.filter_map { |field| locate(field) }
           diagnostics = fields.flat_map { |field| implementations(field) }.flat_map do |field|

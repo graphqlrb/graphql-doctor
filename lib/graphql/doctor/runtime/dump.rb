@@ -79,6 +79,7 @@ module GraphQL
                  %w[underlying_method_defined ignored_by_next next_calls_object].all? { |key| optional_boolean?(field, key) } &&
                  method_signature?(field["resolver_signature"]) &&
                  callback_locations?(field) && callback_signatures?(field) && class_method?(field["class_method"]) &&
+                 per_object_method?(field["per_object_method"]) &&
                  extension_methods?(field.fetch("extension_methods", []))
             raise Error, "Schema dump field values are invalid"
           end
@@ -133,6 +134,11 @@ module GraphQL
         end
 
         def class_method?(value) = value.nil? || reflected_method?(value, "positionals")
+
+        def per_object_method?(value)
+          value.nil? || (value.is_a?(Hash) && %w[owner name].all? { |key| value[key].is_a?(String) } &&
+            value["source_location"] && source_location?(value["source_location"]) && [true, false].include?(value["singleton"]))
+        end
 
         def extension_methods?(values)
           values.is_a?(Array) && values.all? { |value| reflected_method?(value, "keywords") && value["signature"] }

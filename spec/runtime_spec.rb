@@ -527,6 +527,68 @@ RSpec.describe GraphQL::Doctor::Runtime do
     end
   end
 
+  it "finds the fields for which Execution::Next loads one object at a time" do
+    skip "needs GraphQL-Ruby 2.6.3" if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.6.3")
+
+    code = <<~RUBY
+      module Batching
+        CALLS = []
+        class Source < GraphQL::Dataloader::Source
+          def fetch(keys) = CALLS.push(keys) && keys
+        end
+        class ResolverField < GraphQL::Schema::Resolver
+          type Integer, null: true
+          def resolve = dataloader.with(Source).load(object)
+        end
+        class Item < GraphQL::Schema::Object
+          field :each, Integer, resolve_each: true
+          def self.each(object, context) = context.dataload(Source, object)
+          field :legacy, Integer, resolve_legacy_instance_method: :load_legacy
+          def load_legacy = dataloader.with(Source).load(object)
+          field :batch, Integer, resolve_batch: true
+          def self.batch(objects, context) = context.dataload_all(Source, objects)
+          field :resolver, resolver: ResolverField
+          field :plain, Integer, resolve_each: true
+          def self.plain(object, context) = object # no dataloader
+        end
+        class Moved < GraphQL::Schema::Object
+          field :ignored, Integer
+          def ignored = dataload(Source, object)
+        end
+        class Query < GraphQL::Schema::Object
+          field :items, [Item], resolve_static: true
+          def self.items(context) = [1, 2, 3]
+          field :moved, Moved
+          field :once, Integer, resolve_each: true
+          def self.once(object, context) = context.dataload(Source, 1)
+        end
+        class Schema < GraphQL::Schema
+          query Query
+          use GraphQL::Dataloader
+          use GraphQL::Execution::Next, as_default: true
+        end
+      end
+    RUBY
+    Dir.mktmpdir do |directory|
+      File.write(File.join(directory, "batching.rb"), code)
+      config = GraphQL::Doctor::Config.new(
+        "schema" => "Batching::Schema", "require" => "batching.rb", "include" => ["batching.rb"]
+      )
+      first, cached = Array.new(2) { GraphQL::Doctor::Runner.new(config: config, root: directory).check.diagnostics }
+      expect(cached).to eq(first)
+      expect(first.select { |item| item.code == "GQLD206" }.map { |item| item.message[/`([^`]+)`/, 1] })
+        .to eq(["Batching::Item.each", "Batching::Item#load_legacy"])
+      expect(first.find { |item| item.message.include?("Moved#ignored") }.message).to include("`resolve_batch: true` that loads")
+    end
+
+    slow = %w[each legacy batch resolver plain].select do |field|
+      Batching::CALLS.clear
+      Batching::Schema.execute("{ items { #{field} } }")
+      Batching::CALLS.length > 1
+    end
+    expect(slow).to eq(%w[each legacy])
+  end
+
   it "finds the prepare and load methods that Execution::Next skips" do
     skip "needs GraphQL-Ruby 2.6.3" if Gem::Version.new(GraphQL::VERSION) < Gem::Version.new("2.6.3")
 

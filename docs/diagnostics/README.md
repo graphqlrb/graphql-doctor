@@ -18,6 +18,7 @@ bundle exec graphql-doctor explain GQLD301
 | [GQLD203](GQLD203.md) | Explicit field method not found | error |
 | [GQLD204](GQLD204.md) | Resolver method is not public | warning |
 | [GQLD205](GQLD205.md) | Invalid or ignored prepare or load method | error |
+| [GQLD206](GQLD206.md) | Dataloader loads for one object at a time | warning |
 | [GQLD301](GQLD301.md) | GraphQL keyword is not accepted | error |
 | [GQLD302](GQLD302.md) | Ruby requires an input GraphQL cannot provide | error |
 | [GQLD303](GQLD303.md) | Optional GraphQL argument is required by Ruby | error |

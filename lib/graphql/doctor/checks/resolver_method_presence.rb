@@ -39,10 +39,15 @@ module GraphQL
         end
 
         def ignored_diagnostic(field, owner, name)
+          source = method_at(field.runtime["resolver_source_location"], name: name, singleton: false)
+          advice = if source&.dataloads
+                     "move it to a class method with `resolve_batch: true` that loads for all objects at once"
+                   else
+                     "move it to a class method with `resolve_each: true`, or add `resolve_legacy_instance_method: true` for now"
+                   end
           diagnostic(
             "GQLD201",
-            "`#{owner}##{name}` is not called, because `Execution::Next` is the default of the schema; " \
-            "move it to a class method with `resolve_each: true`, or add `resolve_legacy_instance_method: true` for now",
+            "`#{owner}##{name}` is not called, because `Execution::Next` is the default of the schema; #{advice}",
             field.source.definition_location,
             fingerprint: fingerprint(field, "GQLD201")
           )

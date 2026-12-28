@@ -128,11 +128,18 @@ module GraphQL
             accepts_positional_rest: parameters&.rest.is_a?(Prism::RestParameterNode),
             location: location(node.name_loc),
             parameter_locations: parameter_locations,
-            dynamic: !!@dynamic_reason || rest.is_a?(Prism::ForwardingParameterNode)
+            dynamic: !!@dynamic_reason || rest.is_a?(Prism::ForwardingParameterNode),
+            dataloads: node.slice.include?("dataload") && dataloads?(node)
           )
         end
 
         private
+
+        # `dataloader` and the helpers of GraphQL-Ruby such as `dataload_association`.
+        def dataloads?(node)
+          (node.is_a?(Prism::CallNode) && node.name.start_with?("dataload")) ||
+            node.compact_child_nodes.any? { |child| dataloads?(child) }
+        end
 
         def visit_schema_dsl(node)
           return visit_children(node) unless dsl_call?(node)

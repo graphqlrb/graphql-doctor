@@ -18,7 +18,7 @@ module GraphQL
         :owner, :name, :visibility, :singleton, :required_keywords, :optional_keywords,
         :keyword_defaults, :accepts_keyword_rest, :forbids_keywords, :positionals,
         :location, :parameter_locations, :dynamic, :required_positionals, :optional_positionals,
-        :accepts_positional_rest,
+        :accepts_positional_rest, :dataloads,
         keyword_init: true
       )
       InterfaceImplementation = Struct.new(:owner, :interface, :location, keyword_init: true)

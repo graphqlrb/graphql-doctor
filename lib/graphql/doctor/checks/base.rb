@@ -7,7 +7,7 @@ module GraphQL
     module Checks
       SEVERITIES = {
         "GQLD102" => "info", "GQLD103" => "info",
-        "GQLD201" => "warning", "GQLD204" => "warning", "GQLD401" => "warning",
+        "GQLD201" => "warning", "GQLD204" => "warning", "GQLD206" => "warning", "GQLD401" => "warning",
         "GQLD202" => "error", "GQLD203" => "error", "GQLD205" => "error",
         "GQLD301" => "error", "GQLD302" => "error", "GQLD303" => "error",
         "GQLD305" => "info", "GQLD306" => "error", "GQLD307" => "error"

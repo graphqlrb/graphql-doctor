@@ -75,7 +75,7 @@ module GraphQL
           method_owner = instance_method(type, field.resolver_method)&.owner || type
           reflect_field_for(field, type).slice(
             "resolver_source_location", "resolver_signature", "underlying_object_class", "underlying_method_defined", "arguments",
-            "class_method", "ignored_by_next"
+            "class_method", "per_object_method", "ignored_by_next"
           ).merge("receiver" => (method_owner.name unless method_owner == field.owner))
         end
 
@@ -122,6 +122,7 @@ module GraphQL
             "underlying_method_defined" => object_class&.public_method_defined?(field.method_sym),
             "arguments" => field_arguments(field).map { |argument| reflect_argument(argument, field, receiver) },
             "class_method" => class_method(field, receiver),
+            "per_object_method" => per_object_method(field, receiver),
             "ignored_by_next" => ignored_by_next?(field, receiver),
             "next_calls_object" => next_calls_object?(field)
           }
@@ -141,6 +142,22 @@ module GraphQL
 
           method = public_instance_method(receiver, field.resolver_method)
           !method.nil? && !Object.ancestors.include?(method.owner) && !built_in?(method.owner)
+        end
+
+        # The method that `Execution::Next` calls for one object after the other, unlike the legacy runtime.
+        def per_object_method(field, receiver)
+          return unless next_by_default? && field.respond_to?(:execution_mode) && receiver.is_a?(Class)
+          return if [@schema.query, @schema.mutation, @schema.subscription].include?(receiver)
+
+          name = field.execution_mode_key
+          method = case field.execution_mode
+                   when :resolve_each then receiver.method(name) if receiver.respond_to?(name, true)
+                   when :resolve_legacy_instance_method then instance_method(receiver, name)
+                   end
+          method&.source_location && {
+            "owner" => receiver.name, "name" => name.to_s, "source_location" => method.source_location,
+            "singleton" => field.execution_mode == :resolve_each
+          }
         end
 
         # The method of the type itself that `resolve_static:`, `resolve_each:` or `resolve_batch:` names.
