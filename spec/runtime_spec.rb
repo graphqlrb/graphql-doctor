@@ -811,7 +811,7 @@ RSpec.describe GraphQL::Doctor::Runtime do
   end
 
   it "only suppresses configured abstract resolvers when a subclass exists" do
-    base = stub_const("Resolvers::AuditBase", Class.new(GraphQL::Schema::Resolver))
+    base = stub_const("Resolvers::AuditBase", Class.new(GraphQL::Schema::Resolver) { def resolve = nil })
     stub_const("Resolvers::AuditChild", Class.new(base))
     stub_const("Resolvers::AuditDynamic", Class.new(GraphQL::Schema::Resolver))
     stub_const("AuditOutside", Class.new(GraphQL::Schema::Resolver))
@@ -831,6 +831,19 @@ RSpec.describe GraphQL::Doctor::Runtime do
       DummySchema, source_index: source, abstract_classes: ["Resolvers::AuditBase"]
     ).call
     expect(runtime["orphan_members"]).to eq(["Resolvers::AuditBase"])
+  end
+
+  it "accepts base classes that cannot resolve anything themselves" do
+    stub_const("Mutations::BaseMutation", Class.new(GraphQL::Schema::RelayClassicMutation))
+    stub_const("Mutations::Forgotten", Class.new(Mutations::BaseMutation) { def resolve = nil })
+    types = %w[Mutations::BaseMutation Mutations::Forgotten].map do |name|
+      GraphQL::Doctor::IR::TypeDefinition.new(owner: name)
+    end
+
+    runtime = GraphQL::Doctor::Runtime::Reflector.new(
+      DummySchema, source_index: GraphQL::Doctor::Source::Index.new(types: types)
+    ).call
+    expect(runtime["orphan_members"]).to eq(["Mutations::Forgotten"])
   end
 
   it "round-trips versioned schema dumps" do
@@ -997,6 +1010,25 @@ RSpec.describe GraphQL::Doctor::Runtime do
       result = GraphQL::Doctor::Runner.new(config: bad_config, root: directory, cache: false).check
       expect(result.runtime_error).to be(true)
       expect(result.diagnostics.map(&:message)).to contain_exactly(a_string_including("two visible definitions for `RejectedQuery.item`"))
+    end
+  end
+
+  it "points at the line of the application that failed to boot" do
+    Dir.mktmpdir do |directory|
+      check = lambda do |name, source|
+        File.write(File.join(directory, "boot_#{name}.rb"), "require_relative \"#{name}\"\n")
+        File.write(File.join(directory, "#{name}.rb"), source)
+        config = GraphQL::Doctor::Config.new("schema" => "NeverDefined", "require" => "boot_#{name}.rb")
+        location = GraphQL::Doctor::Runner.new(config: config, root: directory, cache: false).check.diagnostics.last.location
+        [location.path, location.start_line, source.byteslice(location.start_offset...location.end_offset)]
+      end
+
+      expect(check.call("unknown_type", "class Unbootable < GraphQL::Schema\n  # é\n  query MissingQuery\nend\n"))
+        .to eq(["unknown_type.rb", 3, "query MissingQuery"])
+      expect(check.call("refused", "class Refused < GraphQL::Schema::Object\n  field :a\nend\n"))
+        .to eq(["refused.rb", 2, "field :a"])
+      expect(check.call("unclosed", "class Unclosed\n  )\nend\n").first(2)).to eq(["unclosed.rb", 2])
+      expect(check.call("no_schema", "").first(2)).to eq(["boot_no_schema.rb", 1])
     end
   end
 

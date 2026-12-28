@@ -28,7 +28,7 @@ module GraphQL
         )
         Result.new(diagnostics: diagnostics, runtime_error: false)
       rescue Error => e
-        location = Location.new(
+        location = Runtime::BootLocation.find(e.cause, root: @root) || Location.new(
           path: @config["require"].to_s, start_line: 1, end_line: 1,
           start_column: 0, end_column: 1, start_offset: 0, end_offset: 1
         )

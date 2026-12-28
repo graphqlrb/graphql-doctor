@@ -322,6 +322,7 @@ module GraphQL
             next if definition.confidence == :dynamic
             next unless resolver_namespace?(definition.owner)
             next unless resolver_class?(definition.owner)
+            next unless resolves?(definition.owner)
 
             definition.owner
           end
@@ -335,6 +336,11 @@ module GraphQL
           constant < GraphQL::Schema::Resolver || constant < GraphQL::Schema::Mutation
         rescue NameError
           false
+        end
+
+        # Without a method of its own, such as in the base classes of GraphQL-Ruby's generators, it only raises.
+        def resolves?(name)
+          constantize(name).instance_method(:resolve).owner != GraphQL::Schema::Resolver
         end
 
         def resolver_namespace?(name)

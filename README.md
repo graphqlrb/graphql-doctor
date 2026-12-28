@@ -112,7 +112,7 @@ Exit statuses are `0` when the configured threshold is clear, `1` when diagnosti
 | `exclude` | String[] | `[]` | Paths or glob patterns to skip |
 | `checks` | Mapping | See below | Per-code `enabled` and `severity` overrides |
 | `allow_underlying_object` | String[] | `[]` | Types allowed to resolve through their backing objects |
-| `abstract_classes` | String[] | `[]` | Base resolvers and mutations excluded from registration checks |
+| `abstract_classes` | String[] | `[]` | Base resolvers and mutations with a `resolve` method, excluded from registration checks |
 | `require_suppression_reason` | Boolean | `false` | Ignore suppression comments without a reason |
 
 Example configuration:
