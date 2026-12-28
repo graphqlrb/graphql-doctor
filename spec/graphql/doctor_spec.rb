@@ -45,6 +45,7 @@ RSpec.describe GraphQL::Doctor do
       )
 
       expect(location.start_code_units_column).to eq(3)
+      expect(location.end_code_units_column).to eq(8)
     end
   end
 
@@ -78,6 +79,46 @@ RSpec.describe GraphQL::Doctor do
     expect do
       described_class::Config.new("schema" => "  ")
     end.to raise_error(described_class::Error, /must not be empty/)
+  end
+
+  it "says which configuration value is wrong" do
+    {
+      {"checks" => []} => "Configuration key `checks` must be a mapping",
+      {"checks" => {"GQLD999" => {}}} => "Unknown diagnostic code in configuration: GQLD999",
+      {"checks" => {"GQLD301" => false}} => "Check settings for GQLD301 must be a mapping",
+      {"checks" => {"GQLD301" => {"severity" => "fatal"}}} => "Invalid severity for GQLD301: fatal",
+      {"experimental" => []} => "Configuration key `experimental` must be a mapping",
+      {"schema" => 1} => "Configuration key `schema` must be a string",
+      {"require" => ["a.rb"]} => "Configuration key `require` must be a string",
+      {"require_suppression_reason" => "yes"} => "Configuration key `require_suppression_reason` must be boolean"
+    }.each do |values, message|
+      expect { described_class::Config.new(values) }.to raise_error(described_class::Error, message)
+    end
+  end
+
+  it "accepts symbols as keys, and both values of a switch" do
+    [true, false].each do |value|
+      config = described_class::Config.new(
+        checks: {GQLD301: {enabled: value, severity: :info}}, experimental: {new_execution_api: value},
+        require_suppression_reason: value
+      )
+
+      expect(config.check_enabled?("GQLD301")).to be(value)
+      expect(config.severity_for("GQLD301", "error")).to eq("info")
+      expect(config["experimental"]).to eq("new_execution_api" => value)
+      expect(config["require_suppression_reason"]).to be(value)
+    end
+  end
+
+  it "rejects configuration files with aliases or without a mapping" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "graphql-doctor.yml")
+      {"include: &paths ['*.rb']\nexclude: *paths\n" => /Invalid configuration: .*alias/i, "- schema\n" => /must be a mapping/}
+        .each do |content, message|
+        File.write(path, content)
+        expect { described_class::Config.load(path) }.to raise_error(described_class::Error, message)
+      end
+    end
   end
 
   it "keeps normalized configuration immutable" do
