@@ -139,7 +139,7 @@ module GraphQL
           return false unless next_calls_object?(field) && receiver.is_a?(Class)
 
           method = public_instance_method(receiver, field.resolver_method)
-          !method.nil? && !Object.ancestors.include?(method.owner)
+          !method.nil? && !Object.ancestors.include?(method.owner) && !built_in?(method.owner)
         end
 
         # The method of the type itself that `resolve_static:`, `resolve_each:` or `resolve_batch:` names.

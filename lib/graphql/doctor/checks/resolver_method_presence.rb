@@ -7,7 +7,7 @@ module GraphQL
     module Checks
       class ResolverMethodPresence < Base
         def call(field)
-          return [] unless field.status == :matched && field.source.confidence != :dynamic
+          return [] unless field.status == :matched
           return class_method_diagnostics(field) if field.runtime["class_method"]
           return [] if field.runtime["hash_key"] || field.runtime["dig_keys"]
           return [] if field.source.options[:hash_key] || field.source.options[:dig]
@@ -15,6 +15,7 @@ module GraphQL
           owner, name, method = method_target(field)
           return [ignored_diagnostic(field, owner, name)].compact if field.runtime["ignored_by_next"]
           return visibility_diagnostic(field, method) if method
+          return [] if field.source.confidence == :dynamic
           return [] if field.runtime["resolver_source_location"]
           return [] if field.runtime["underlying_method_defined"]
           return [] if @config["allow_underlying_object"].intersect?([field.source.owner, receiver(field)])

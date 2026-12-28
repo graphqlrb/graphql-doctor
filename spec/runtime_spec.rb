@@ -434,9 +434,9 @@ RSpec.describe GraphQL::Doctor::Runtime do
 
       expect(result.map(&:message)).to contain_exactly(
         "GraphQL keyword `size:` is not accepted by `InheritanceFixture::Bad#title`",
-        "Required Ruby keyword `length:` has no GraphQL argument",
+        "Required Ruby keyword `length:` of `InheritanceFixture::Bad#title` has no GraphQL argument",
         "GraphQL keyword `brief:` is not accepted by `InheritanceFixture::Bad#name`",
-        "Required Ruby keyword `short:` has no GraphQL argument",
+        "Required Ruby keyword `short:` of `InheritanceFixture::Bad#name` has no GraphQL argument",
         "Resolver method `InheritanceFixture::Bad#slug` was not found; the underlying object may provide it"
       )
       expect(result.map(&:fingerprint).uniq.length).to eq(5)
@@ -670,6 +670,54 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(ExtensionContracts::Schema.execute("{ rest }", root_value: 1).to_h).to eq("data" => {"rest" => "rest"})
     %w[renamed short].each do |field|
       expect { ExtensionContracts::Schema.execute("{ #{field} }", root_value: 1) }.to raise_error(ArgumentError), field
+    end
+  end
+
+  it "checks fields that helpers, loops and conditions define" do
+    code = <<~RUBY
+      module HelperContracts
+        class Base < GraphQL::Schema::Object
+          def self.money_field(name, **options, &block) = field(name, String, **options, &block)
+        end
+        class Query < Base
+          money_field(:total) { argument :currency, String }
+          money_field(:tax) { argument :currency, String }
+          money_field :unknown
+          %w[first second].each { |name| field(name, String) { argument :size, Integer, required: false } }
+          if true
+            field(:sometimes, String) { argument :size, Integer }
+          end
+          def total(curency:) = curency
+          def tax(currency:) = currency
+          define_method(:first) { |size: nil| size.to_s }
+          define_method(:second) { |size:| size.to_s }
+          def sometimes = "never"
+        end
+        class Schema < GraphQL::Schema
+          query Query
+        end
+      end
+    RUBY
+
+    result = Dir.mktmpdir do |directory|
+      path = File.join(directory, "helper_contracts.rb")
+      File.write(path, code)
+      load path
+      config = GraphQL::Doctor::Config.new("include" => ["*.rb"])
+      source = GraphQL::Doctor::Source::Loader.new(root: directory, config: config, cache: false).load
+      runtime = GraphQL::Doctor::Runtime::Reflector.new(HelperContracts::Schema, source_index: source).call
+      correlation = GraphQL::Doctor::Correlation::Correlator.new(source, runtime)
+      GraphQL::Doctor::Checks::Engine.new(source, runtime, correlation, config).call
+    end
+
+    expect(result.map { |item| [item.code, item.message[/`([^`]+#[^`]+)`/, 1], item.location.start_line] }).to contain_exactly(
+      ["GQLD301", "HelperContracts::Query#total", 13], ["GQLD302", "HelperContracts::Query#total", 13],
+      ["GQLD303", "HelperContracts::Query#second", 5], ["GQLD301", "HelperContracts::Query#sometimes", 11]
+    )
+    {"total(currency: \"a\")" => false, "tax(currency: \"a\")" => true, "first" => true, "second" => false,
+     "sometimes(size: 1)" => false}.each do |field, works|
+      run = -> { HelperContracts::Schema.execute("{ #{field} }", root_value: 1) }
+      works ? expect(run.call.to_h).not_to(have_key("errors")) : expect(&run).to(raise_error(StandardError))
     end
   end
 

@@ -7,7 +7,7 @@ module GraphQL
     module Checks
       class ArgumentKeywordMatch < Base
         def call(field)
-          return [] unless field.status == :matched && field.source.confidence != :dynamic
+          return [] unless field.status == :matched
 
           owner, _name, method = method_target(field)
           expected = expected_keywords(field)
@@ -290,7 +290,7 @@ module GraphQL
           loads_note = source_argument&.loads ? " (after `loads:` conversion)" : ""
           diagnostic(
             "GQLD302",
-            "Required Ruby keyword `#{keyword}:` has no GraphQL argument#{loads_note}",
+            "Required Ruby keyword `#{keyword}:` of `#{method_label(method)}` has no GraphQL argument#{loads_note}",
             method.parameter_locations.fetch(keyword, method.location),
             suggestions: suggestion ? [Suggestion.new(message: "Did you mean `#{suggestion}:`?")] : [],
             fingerprint: fingerprint(field, "GQLD302", keyword)

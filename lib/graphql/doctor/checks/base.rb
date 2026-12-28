@@ -59,7 +59,8 @@ module GraphQL
           runtime = field.runtime
           source = field.source
           owner = runtime["resolver_class"] || receiver(field)
-          name = if runtime["resolver_class"] || source.options[:resolver_method] || source.options[:method]
+          name = if runtime["resolver_class"] || source.options[:resolver_method] || source.options[:method] ||
+                    source.confidence == :dynamic
                    runtime["resolver_method"]
                  else
                    runtime["method_sym"]

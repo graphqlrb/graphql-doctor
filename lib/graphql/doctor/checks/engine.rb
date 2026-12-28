@@ -19,7 +19,8 @@ module GraphQL
             ResolverMethodPresence.new(@source_index, @config),
             ArgumentKeywordMatch.new(@source_index, @config)
           ]
-          diagnostics = @correlation.matched.flat_map { |field| implementations(field) }.flat_map do |field|
+          fields = @correlation.matched + @correlation.runtime_only.filter_map { |field| locate(field) }
+          diagnostics = fields.flat_map { |field| implementations(field) }.flat_map do |field|
             checks.flat_map { |check| check.call(field) }
           end
           diagnostics.concat(source_only_diagnostics)
@@ -29,6 +30,19 @@ module GraphQL
         end
 
         private
+
+        # A field that a method of the application defines, such as `money_field :price`. The runtime knows the rest.
+        def locate(field)
+          @type_locations ||= @source_index.types.reverse.to_h { |type| [type.owner, type.location] }
+          owner, graphql_name, method = field.runtime.values_at("owner", "graphql_name", "method_sym")
+          return unless (location = @type_locations[owner])
+
+          source = IR::FieldDefinition.new(
+            owner: owner, graphql_name: graphql_name, ruby_name: method.to_sym, options: {}, arguments: [],
+            definition_location: location, confidence: :dynamic
+          )
+          Correlation::CorrelatedField.new(source: source, runtime: field.runtime, status: :matched)
+        end
 
         def implementations(field)
           items = field.runtime["implementations"]

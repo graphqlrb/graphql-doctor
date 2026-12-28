@@ -84,7 +84,7 @@ By default, Ruby files under `app/graphql/**/*.rb` are indexed and errors cause 
 | --- | --- |
 | `graphql-doctor check [paths]` | Check resolver contracts; this is the default command |
 | `graphql-doctor dump-schema` | Write the reflected runtime schema as JSON |
-| `graphql-doctor coverage` | Show source-to-runtime field mapping coverage |
+| `graphql-doctor coverage` | Show which fields of the schema have a definition that doctor found in the source |
 | `graphql-doctor explain CODE` | Print the reference for a diagnostic code |
 | `graphql-doctor version` | Print the installed version |
 
@@ -148,6 +148,8 @@ end
 ```
 
 A field is then accepted if the class has a public method or an Active Record column of that name. Otherwise it is reported as `GQLD201`, or as the error `GQLD203` if it has the `method:` option. A type can define `object_class` itself, and `nil` means that the class is unknown.
+
+Fields that your own helpers define, such as `money_field :price`, are checked too. A missing method is not reported for them, and a message may point at the type, because the source does not show the field.
 
 `GQLD102`, `GQLD103`, and `GQLD305` are disabled by default. Use `--only` or `checks` to enable them.
 
