@@ -1419,7 +1419,9 @@ RSpec.describe GraphQL::Doctor::Runtime do
     expect(values.fetch("keyed")["hash_key"]).to eq("value")
     expect(values.fetch("nested")["dig_keys"]).to eq(%w[value name])
     without_source = GraphQL::Doctor::Runtime::Reflector.new(DumpValueFixture::Schema).call["types"].flat_map { |type| type["fields"] }
-    expect(without_source.to_h { |field| field.values_at("graphql_name", "hash_key") }).to include("keyed" => "value", "echo" => nil)
+    # The fields of GraphQL-Ruby 2.0.0 do not keep their hash key.
+    keyed = GraphQL::Schema::Field.method_defined?(:hash_key) ? "value" : nil
+    expect(without_source.to_h { |field| field.values_at("graphql_name", "hash_key") }).to include("keyed" => keyed, "echo" => nil)
     expect(values.fetch("echo").dig("arguments", 0, "default_value")).to eq(
       "mode" => "fast", "values" => %w[NaN Infinity]
     )
