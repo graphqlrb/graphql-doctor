@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require_relative "columns"
+
 module GraphQL
   module Doctor
     module Reporters
       class Github
+        include Columns
+
         LEVELS = {"error" => "error", "warning" => "warning", "info" => "notice"}.freeze
 
         def initialize(io:, **)
@@ -14,7 +18,7 @@ module GraphQL
           diagnostics.each do |diagnostic|
             location = diagnostic.location
             properties = "file=#{escape_property(location.path)},line=#{location.start_line}," \
-                         "col=#{location.start_column + 1},title=#{diagnostic.code}"
+                         "col=#{character_columns(location).first},title=#{diagnostic.code}"
             @io.puts "::#{LEVELS.fetch(diagnostic.severity)} #{properties}::#{escape_message(diagnostic.message_with_advice)}"
           end
         end

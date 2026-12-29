@@ -2,16 +2,18 @@
 
 require "digest"
 require "json"
+require_relative "columns"
 
 module GraphQL
   module Doctor
     module Reporters
       class Sarif
+        include Columns
+
         SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 
         def initialize(io:, **)
           @io = io
-          @sources = {}
         end
 
         def report(diagnostics)
@@ -49,7 +51,7 @@ module GraphQL
 
         def result(diagnostic)
           location = diagnostic.location
-          start_column, end_column = code_units_columns(location)
+          start_column, end_column = character_columns(location)
           {
             "ruleId" => diagnostic.code,
             "level" => {"error" => "error", "warning" => "warning", "info" => "note"}.fetch(diagnostic.severity),
@@ -59,9 +61,9 @@ module GraphQL
                 "artifactLocation" => {"uri" => location.path},
                 "region" => {
                   "startLine" => location.start_line,
-                  "startColumn" => start_column + 1,
+                  "startColumn" => start_column,
                   "endLine" => location.end_line,
-                  "endColumn" => end_column + 1
+                  "endColumn" => end_column
                 }
               }
             }],
@@ -72,13 +74,6 @@ module GraphQL
         def fingerprint(diagnostic)
           value = diagnostic.fingerprint || [diagnostic.code, diagnostic.location.path, diagnostic.message].join(":")
           Digest::SHA256.hexdigest(value)
-        end
-
-        def code_units_columns(location)
-          source = @sources[location.path] ||= Prism.parse(File.binread(location.path)).source
-          location.code_units_columns(Encoding::UTF_32LE, source: source)
-        rescue SystemCallError
-          [location.start_column, location.end_column]
         end
       end
     end

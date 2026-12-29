@@ -1,9 +1,15 @@
 # frozen_string_literal: true
 
+require_relative "columns"
+
 module GraphQL
   module Doctor
     module Reporters
       class Text
+        include Columns
+
+        WIDE = /[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\u3000-\u303F\uFF01-\uFF60]/
+
         def initialize(io:, color: true)
           @io = io
           @color = color && !ENV.key?("NO_COLOR")
@@ -17,7 +23,7 @@ module GraphQL
 
         def render(diagnostic)
           location = diagnostic.location
-          @io.puts "#{location.path}:#{location.start_line}:#{location.start_column + 1}: " \
+          @io.puts "#{location.path}:#{location.start_line}:#{character_columns(location).first}: " \
                    "#{paint(diagnostic.severity, diagnostic.severity)} #{diagnostic.code}: #{diagnostic.message}"
           render_source(location)
           diagnostic.suggestions.each { |suggestion| @io.puts "  #{suggestion.message}" }
@@ -28,11 +34,17 @@ module GraphQL
           line = File.readlines(location.path, chomp: true)[location.start_line - 1]
           return unless line
 
-          width = [location.end_column - location.start_column, 1].max
+          before = cells(line.byteslice(0, location.start_column))
+          marked = cells(line.byteslice(location.start_column...location.end_column))
           @io.puts "  #{line}"
-          @io.puts "  #{' ' * location.start_column}#{'^' * width}"
+          @io.puts "  #{before.gsub(/[^\t]/, ' ')}#{'^' * [marked.length, 1].max}"
         rescue Errno::ENOENT
           nil
+        end
+
+        def cells(text)
+          text = text.to_s.scrub
+          text.encoding == Encoding::UTF_8 ? text.gsub(WIDE, "  ") : text
         end
 
         def paint(text, severity)

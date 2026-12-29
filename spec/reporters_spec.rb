@@ -36,6 +36,7 @@ RSpec.describe GraphQL::Doctor::Reporters do
 
     expect(sarif).to include("version" => "2.1.0")
     expect(result).to include("ruleId" => "GQLD301", "level" => "error")
+    expect(result.dig("locations", 0, "physicalLocation", "region")).to include("startColumn" => 5, "endColumn" => 9)
     expect(result.fetch("partialFingerprints")).not_to be_empty
   end
 
@@ -142,9 +143,10 @@ RSpec.describe GraphQL::Doctor::Reporters do
 
   it "keeps human output stable against a golden file" do
     path = "spec/fixtures/broken_resolver.rb"
+    line = File.binread(path).lines.first(3).sum(&:bytesize)
     location = GraphQL::Doctor::Location.new(
       path: path, start_line: 4, end_line: 4,
-      start_column: 14, end_column: 19, start_offset: 0, end_offset: 0
+      start_column: 14, end_column: 19, start_offset: line + 14, end_offset: line + 19
     )
     suggestion = GraphQL::Doctor::Suggestion.new(message: "Use `title: nil` or add a GraphQL default.")
     item = GraphQL::Doctor::Diagnostic.new(
@@ -175,6 +177,27 @@ RSpec.describe GraphQL::Doctor::Reporters do
     )
   end
 
+  it "counts columns in characters and puts the caret under wide characters and tabs" do
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "query.rb")
+      File.write(path, "\tcall('名前', id)\n")
+      show = lambda do |reporter, first, last|
+        place = GraphQL::Doctor::Location.new(
+          path: path, start_line: 1, end_line: 1, start_column: first, end_column: last, start_offset: first, end_offset: last
+        )
+        io = StringIO.new
+        reporter.new(io: io, color: false).report([GraphQL::Doctor::Diagnostic.new(**diagnostic.to_h, location: place)])
+        io.string.lines
+      end
+
+      heading, _source, caret = show.call(described_class::Text, 16, 18)
+      expect(heading).to start_with("#{path}:1:13: ")
+      expect(caret).to eq("  \t#{' ' * 13}^^\n")
+      expect(show.call(described_class::Text, 7, 13).last).to eq("  \t#{' ' * 6}^^^^\n")
+      expect(show.call(described_class::Github, 16, 18).first).to include("line=1,col=13,")
+    end
+  end
+
   it "shows a line as it is in the file, with at least one caret" do
     Dir.mktmpdir do |directory|
       path = File.join(directory, "query.rb")
@@ -190,6 +213,7 @@ RSpec.describe GraphQL::Doctor::Reporters do
       end
 
       expect(show.call("class Query\r\nend\r\n")).to eq(["  class Query\n", "    ^\n"])
+      expect(show.call("a\xFFb = 1\n").last).to eq("    ^\n")
       expect(show.call("")).to be_empty
     end
   end
