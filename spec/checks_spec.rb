@@ -163,6 +163,15 @@ RSpec.describe GraphQL::Doctor::Checks do
     expect(diagnostics(source, runtime_ir).map(&:code)).to eq(["GQLD303"])
   end
 
+  it "reports a required keyword without an argument next to keyword rest, unless an extension can add it" do
+    source = source_index("class Query\n  field :a, String\n  def a(viewer:, **rest); end\nend\n")
+    codes = [false, true].map do |extension|
+      runtime_field = field(owner: "Query", name: :a).merge("extension_resolves" => extension)
+      diagnostics(source, runtime([runtime_field])).map(&:code)
+    end
+    expect(codes).to eq([["GQLD302"], []])
+  end
+
   it "checks resolver presence and visibility by resolution route" do
     source = source_index(<<~RUBY)
       class Query

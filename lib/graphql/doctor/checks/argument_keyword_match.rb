@@ -118,13 +118,16 @@ module GraphQL
             (expected_arguments - expected[:added] - accepted).each do |keyword|
               diagnostics << missing_keyword(field, method, keyword)
             end
-            (method.required_keywords - expected_arguments - expected[:extras]).each do |keyword|
-              diagnostics << unexpected_required(field, method, keyword, expected_arguments)
-            end
             if @config.check_enabled?("GQLD305")
               (method.optional_keywords - expected_arguments - expected[:extras]).each do |keyword|
                 diagnostics << unexpected_optional(field, method, keyword)
               end
+            end
+          end
+          # An extension can add the keyword, which a method shows with `**`.
+          unless accepts_any_keyword?(method) && field.runtime["extension_resolves"]
+            (method.required_keywords - expected_arguments - expected[:extras]).each do |keyword|
+              diagnostics << unexpected_required(field, method, keyword, expected_arguments)
             end
           end
           (expected[:maybe] & method.required_keywords).each do |keyword|
