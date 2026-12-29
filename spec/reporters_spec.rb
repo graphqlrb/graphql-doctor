@@ -48,8 +48,9 @@ RSpec.describe GraphQL::Doctor::Reporters do
     expect(JSON.parse(io.string).dig("runs", 0, "tool", "driver")).to include(
       "name" => "graphql-doctor", "version" => GraphQL::Doctor::VERSION,
       "rules" => [
-        a_hash_including("id" => "GQLD301", "shortDescription" => {"text" => "Missing id:"}, "helpUri" => a_string_ending_with("/GQLD301.md")),
-        a_hash_including("id" => "GQLD303")
+        a_hash_including("id" => "GQLD301", "shortDescription" => {"text" => "GraphQL keyword is not accepted"},
+                         "helpUri" => a_string_ending_with("/GQLD301.md")),
+        a_hash_including("id" => "GQLD303", "shortDescription" => {"text" => "Optional GraphQL argument is required by Ruby"})
       ]
     )
   end
@@ -122,6 +123,21 @@ RSpec.describe GraphQL::Doctor::Reporters do
     expect(io.string).to eq(
       "::error file=app/graphql/query.rb,line=3,col=5,title=GQLD301::Missing id:\n"
     )
+  end
+
+  it "tells how to fix the problem in annotations and SARIF" do
+    item = GraphQL::Doctor::Diagnostic.new(
+      code: "GQLD301", severity: "error", message: "Missing id:", location: location,
+      suggestions: [GraphQL::Doctor::Suggestion.new(message: "Did you mean `id:`?")], notes: ["Since 2.6"]
+    )
+    annotations = StringIO.new
+    sarif = StringIO.new
+    described_class::Github.new(io: annotations).report([item])
+    described_class::Sarif.new(io: sarif).report([item])
+
+    expect(annotations.string).to end_with("::Missing id:%0ADid you mean `id:`?%0ASince 2.6\n")
+    expect(JSON.parse(sarif.string).dig("runs", 0, "results", 0, "message", "text"))
+      .to eq("Missing id:\nDid you mean `id:`?\nSince 2.6")
   end
 
   it "keeps human output stable against a golden file" do

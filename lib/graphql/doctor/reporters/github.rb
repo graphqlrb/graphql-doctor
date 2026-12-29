@@ -15,7 +15,7 @@ module GraphQL
             location = diagnostic.location
             properties = "file=#{escape_property(location.path)},line=#{location.start_line}," \
                          "col=#{location.start_column + 1},title=#{diagnostic.code}"
-            @io.puts "::#{LEVELS.fetch(diagnostic.severity)} #{properties}::#{escape_message(diagnostic.message)}"
+            @io.puts "::#{LEVELS.fetch(diagnostic.severity)} #{properties}::#{escape_message(diagnostic.message_with_advice)}"
           end
         end
 

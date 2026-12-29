@@ -33,14 +33,18 @@ module GraphQL
             "name" => "graphql-doctor",
             "version" => VERSION,
             "informationUri" => "https://github.com/graphqlrb/graphql-doctor",
-            "rules" => diagnostics.uniq(&:code).map do |diagnostic|
+            "rules" => diagnostics.map(&:code).uniq.map do |code|
               {
-                "id" => diagnostic.code,
-                "shortDescription" => {"text" => diagnostic.message.lines.first.chomp},
-                "helpUri" => "https://github.com/graphqlrb/graphql-doctor/blob/main/docs/diagnostics/#{diagnostic.code}.md"
+                "id" => code,
+                "shortDescription" => {"text" => title(code)},
+                "helpUri" => "https://github.com/graphqlrb/graphql-doctor/blob/main/docs/diagnostics/#{code}.md"
               }
             end
           }
+        end
+
+        def title(code)
+          File.foreach(File.expand_path("../../../../docs/diagnostics/#{code}.md", __dir__), chomp: true).first.delete_prefix("# #{code}: ")
         end
 
         def result(diagnostic)
@@ -49,7 +53,7 @@ module GraphQL
           {
             "ruleId" => diagnostic.code,
             "level" => {"error" => "error", "warning" => "warning", "info" => "note"}.fetch(diagnostic.severity),
-            "message" => {"text" => diagnostic.message},
+            "message" => {"text" => diagnostic.message_with_advice},
             "locations" => [{
               "physicalLocation" => {
                 "artifactLocation" => {"uri" => location.path},

@@ -24,6 +24,10 @@ module GraphQL
         freeze
       end
 
+      def message_with_advice
+        [message, *suggestions.map(&:message), *notes].join("\n")
+      end
+
       def self.from_h(hash)
         values = hash.transform_keys(&:to_sym)
         values[:location] = Location.from_h(values[:location]) if values[:location]
